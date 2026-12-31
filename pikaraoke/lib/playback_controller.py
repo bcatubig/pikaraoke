@@ -138,11 +138,11 @@ class PlaybackController:
             self.now_playing_filename = None
             return PlaybackResult(success=False, error=error_msg)
 
+        # Before logging, which can yield: a rename meanwhile would be claimed over.
+        self.claim(file_path, user)
         logging.info(
             f"Playing file: {file_path} for user: {user}, transposed {semitones} semitones"
         )
-
-        self.claim(file_path, user)
 
         result = self.stream_manager.play_file(file_path, semitones)
 

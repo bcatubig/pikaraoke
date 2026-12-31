@@ -1194,18 +1194,22 @@ class Karaoke:
                     # Show the claimed song as loading: play_file blocks on the
                     # buffer next, and nothing else emits until it returns.
                     self.update_now_playing_socket()
+                    # The singer is read off the claim both here and below, not off
+                    # the popped song: a rename or merge while it loads moves only
+                    # the claim.
                     result = self.playback_controller.play_file(
-                        song["file"], song["user"], song["semitones"]
+                        song["file"], self.playback_controller.now_playing_user, song["semitones"]
                     )
 
                     # play_file() blocks only until the client connects, so this
                     # always lands before the song_ended that completes it.
                     if result.success:
+                        singer = self.playback_controller.now_playing_user
                         song_id, youtube_id = self.db.get_song_identity(song["file"])
                         self.play_history.record_play(
                             song_id,
                             youtube_id,
-                            song["user"],
+                            singer,
                             self.song_manager.display_name_from_path(song["file"]),
                         )
                     elif result.error:

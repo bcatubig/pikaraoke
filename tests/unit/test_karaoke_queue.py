@@ -6,7 +6,7 @@ import pytest
 
 from pikaraoke.karaoke import SongInUseError
 from pikaraoke.lib.play_history_manager import PlayHistoryManager
-from pikaraoke.lib.playback_controller import PlaybackController
+from pikaraoke.lib.playback_controller import PlaybackController, PlaybackResult
 from pikaraoke.lib.singer_manager import SingerManager
 
 
@@ -614,6 +614,74 @@ class TestSongAddedAsAnotherEnds:
         self._queue(karaoke, "Ann Bob")
 
         assert _singers(karaoke) == "Randomizer Ann Bob"
+
+
+class TestSingerRenamedWhileTheirSongLoads:
+    """play_file blocks for seconds on the buffer, while requests are still served."""
+
+    SONG = "/songs/loading---abc.mp4"
+
+    @pytest.fixture
+    def karaoke(self, karaoke):
+        """A run loop that starts the queued song and stops after one pass."""
+        k = karaoke
+        k.url = "http://test"
+        k.preferences.set("splash_delay", 0)
+        k.playback_controller = PlaybackController(
+            k.preferences, k.events, lambda path, remove_youtube_id=True: path
+        )
+        k.handle_run_loop = k.stop
+        k.queue_manager.enqueue(self.SONG, "Dvae")
+        return k
+
+    def _run(self, k, on_loading_shown=lambda: None, on_buffering=lambda: None):
+        """Start the queued song, acting as it is announced and as it buffers."""
+
+        def buffer(*_args):
+            on_buffering()
+            k.playback_controller.is_playing = True
+            return PlaybackResult(success=True, stream_uid="1726439811", stream_url="/s.m3u8")
+
+        def push(event, payload=None, **_kwargs):
+            # Still the queued name, so once renamed this does not come round again.
+            loading = event == "now_playing" and payload["now_loading"]
+            if loading and payload["now_playing_user"] == "Dvae":
+                on_loading_shown()
+
+        k.playback_controller.stream_manager = MagicMock()
+        k.playback_controller.stream_manager.play_file.side_effect = buffer
+        k.socketio = MagicMock()
+        k.socketio.emit.side_effect = push
+        with patch("pikaraoke.lib.playback_controller.os.path.isfile", return_value=True):
+            k.run()
+
+    @staticmethod
+    def _performers(k):
+        return [play["performer"] for play in k.play_history.get_plays()]
+
+    @pytest.mark.parametrize("moment", ["on_loading_shown", "on_buffering"])
+    def test_the_play_is_recorded_under_the_new_name(self, karaoke, moment):
+        self._run(karaoke, **{moment: lambda: karaoke.rename_singer("Dvae", "Davey")})
+
+        assert karaoke.playback_controller.now_playing_user == "Davey"
+        assert self._performers(karaoke) == ["Davey"]
+
+    def test_the_play_is_recorded_under_the_name_merged_into(self, karaoke):
+        for name in ("Dvae", "Dave"):
+            karaoke.singer_manager.get_or_create(name)
+
+        self._run(karaoke, on_buffering=lambda: karaoke.merge_singers("Dvae", "Dave"))
+
+        assert karaoke.playback_controller.now_playing_user == "Dave"
+        assert self._performers(karaoke) == ["Dave"]
+
+    def test_a_restart_is_still_the_same_play(self, karaoke):
+        karaoke.play_history.record_play(None, None, "Dvae", "loading")
+        karaoke.events.emit("song_ended", "transpose")
+
+        self._run(karaoke, on_buffering=lambda: karaoke.rename_singer("Dvae", "Davey"))
+
+        assert self._performers(karaoke) == ["Davey"]
 
 
 class TestDeleteSinger:
