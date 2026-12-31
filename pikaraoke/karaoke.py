@@ -838,6 +838,10 @@ class Karaoke:
                 self.playback_controller.now_playing_user = new_name
             self.play_history.rename_current_performer(old_name, new_name)
             owned = old_singer is not None or now_playing_matches or moved > 0
+            if owned:
+                # Only now that every trace of the old name has moved, or the
+                # singer would lose the turns they have had.
+                self.queue_manager.rebalance()
 
         if not owned:
             # Nothing moved: the device is just naming itself, stage A's behaviour.
@@ -872,6 +876,8 @@ class Karaoke:
             if (self.playback_controller.now_playing_user or "").lower() == loser_name.lower():
                 self.playback_controller.now_playing_user = survivor_name
             self.play_history.rename_current_performer(loser_name, survivor_name)
+            # Last, so that turns taken under either name count.
+            self.queue_manager.rebalance()
 
         self.events.emit("queue_update")
         self.events.emit("now_playing_update")

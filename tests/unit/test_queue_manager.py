@@ -175,6 +175,9 @@ class Stage:
         self.add(singers)
         self._preferences.set("enable_fair_queue", True)
 
+    def delete(self, title: str) -> None:
+        self.qm.queue_edit(f"/songs/{title}---abc.mp4", "delete")
+
     def play_next(self) -> str:
         """Finish the song on screen and start the next, returning its singer."""
         if self.on_screen:
@@ -324,10 +327,63 @@ class TestSmartQueue:
         qm.enqueue("/songs/a2---def.mp4", "A")
         assert [item["user"] for item in qm.queue] == ["A", "A", "Randomizer", "Randomizer"]
 
+    def test_a_singer_who_loses_a_song_keeps_their_turn(self, stage):
+        stage.add("A B C A B C")
+        stage.delete("B1")
+        assert stage.titles == "A1 C1 B2 A2 C2"
+
+    def test_deleting_the_first_song_locks_the_one_behind_it(self, stage):
+        """Even when somebody else has waited longer."""
+        stage.sung = ["B", "A"]
+        stage.add_unbalanced("C A A B")
+        stage.delete("C1")
+        assert stage.titles == "A1 B1 A2"
+
+    def test_taking_the_next_song_does_not_rebalance(self, stage):
+        stage.add_unbalanced("A A A B")
+        stage.play_next()
+        assert stage.titles == "A2 A3 B1"
+
+    def test_deleting_a_song_notifies_nobody(self, stage, events):
+        stage.add("A B C A B C")
+        notifications = []
+        events.on("notification", lambda *args: notifications.append(args))
+        stage.delete("B1")
+        assert notifications == []
+
     def test_with_the_setting_off_songs_are_added_to_the_end(self, stage):
         stage.sung = ["A"]
         stage.add_unbalanced("Randomizer A A B")
         assert stage.titles == "Randomizer1 A1 A2 B1"
+
+    def test_with_the_setting_off_a_delete_keeps_the_order(self, stage, preferences):
+        stage.add_unbalanced("A A A B")
+        preferences.set("enable_fair_queue", False)
+        stage.delete("A1")
+        assert stage.titles == "A2 A3 B1"
+
+    def test_turning_the_setting_on_balances_the_queue_and_announces_it(
+        self, stage, preferences, events
+    ):
+        """Announced after the reorder, so that open queue pages fetch the new order."""
+        stage.add_unbalanced("A A A A B B")
+        seen = []
+        for event in ("queue_update", "now_playing_update", "notification"):
+            events.on(event, lambda *_, event=event: seen.append((event, stage.singers)))
+
+        preferences.set("enable_fair_queue", True)
+        stage.qm.smart_queue_setting_changed()
+
+        assert seen == [
+            ("queue_update", "A B A B A A"),
+            ("now_playing_update", "A B A B A A"),
+        ]
+
+    def test_turning_the_setting_off_keeps_the_order(self, stage, preferences):
+        stage.add_unbalanced("A A A B")
+        preferences.set("enable_fair_queue", False)
+        stage.qm.smart_queue_setting_changed()
+        assert stage.titles == "A1 A2 A3 B1"
 
 
 class TestQueueManagerEdit:

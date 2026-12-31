@@ -3,6 +3,13 @@
 import pytest
 
 from pikaraoke.karaoke import SongInUseError
+from pikaraoke.lib.play_history_manager import PlayHistoryManager
+from pikaraoke.lib.singer_manager import SingerManager
+
+
+def _singers(karaoke) -> str:
+    """The queue's singers in running order."""
+    return " ".join(item["user"] for item in karaoke.queue_manager.queue)
 
 
 class TestEnqueue:
@@ -400,6 +407,103 @@ class TestMergeSingers:
         assert mock_karaoke.merge_singers("Dvae", "Pikaraoke") == "reserved"
         assert mock_karaoke.merge_singers("Randomizer", "Dave") == "reserved"
         mock_karaoke.singer_manager.merge.assert_not_called()
+
+
+class TestSmartQueueFollowsTheSinger:
+    """Renames and merges rebalance once every trace of the old name has moved."""
+
+    @pytest.fixture
+    def karaoke(self, mock_karaoke):
+        """The mock's queue over the real singers table and play history."""
+        k = mock_karaoke
+        k.singer_manager = SingerManager(k.db, k.events, lambda path: path)
+        k.play_history = PlayHistoryManager(k.db, k.events, k.singer_manager)
+        yield k
+        k.db.close()
+
+    @staticmethod
+    def _sing(k, singers):
+        """Have each singer sing a song through, in turn."""
+        for singer in singers.split():
+            k.play_history.record_play(None, None, singer, "A Song")
+            k.events.emit("song_ended", "complete")
+
+    @staticmethod
+    def _queue_unbalanced(k, singers):
+        k.preferences.set("enable_fair_queue", False)
+        for number, singer in enumerate(singers.split()):
+            k.queue_manager.enqueue(f"/songs/s{number}---abc.mp4", singer)
+        k.preferences.set("enable_fair_queue", True)
+
+    @staticmethod
+    def _announced(k):
+        """The running order as each later event goes out, by event name."""
+        seen = []
+        for event in ("queue_update", "now_playing_update", "notification"):
+            k.events.on(event, lambda *_, event=event: seen.append((event, _singers(k))))
+        return seen
+
+    def test_a_renamed_singer_keeps_the_turns_they_have_had(self, karaoke):
+        """Under a name history did not know, Davey would go first as a newcomer."""
+        self._sing(karaoke, "Bob Dvae")
+        self._queue_unbalanced(karaoke, "Randomizer Dvae Bob")
+        announced = self._announced(karaoke)
+
+        assert karaoke.rename_singer("Dvae", "Davey") == "renamed"
+
+        assert announced == [
+            ("queue_update", "Randomizer Bob Davey"),
+            ("now_playing_update", "Randomizer Bob Davey"),
+        ]
+
+    def test_a_singer_renamed_on_screen_is_still_having_their_turn(self, karaoke):
+        karaoke.playback_controller.now_playing_user = "Dvae"
+        self._queue_unbalanced(karaoke, "Randomizer Dvae Bob")
+
+        karaoke.rename_singer("Dvae", "Davey")
+
+        assert _singers(karaoke) == "Randomizer Bob Davey"
+
+    def test_a_merged_singer_has_had_the_turns_of_both_names(self, karaoke):
+        """Dave alone had waited longest; Dvae sang last."""
+        self._sing(karaoke, "Dave Bob Dvae")
+        self._queue_unbalanced(karaoke, "Randomizer Dave Dvae Bob Dave")
+        announced = self._announced(karaoke)
+
+        assert karaoke.merge_singers("Dvae", "Dave") == "merged"
+
+        assert announced == [
+            ("queue_update", "Randomizer Bob Dave Dave Dave"),
+            ("now_playing_update", "Randomizer Bob Dave Dave Dave"),
+        ]
+
+    def test_a_singer_merged_on_screen_is_still_having_their_turn(self, karaoke):
+        self._sing(karaoke, "Dvae Dave Bob")
+        karaoke.playback_controller.now_playing_user = "Dvae"
+        self._queue_unbalanced(karaoke, "Randomizer Dave Bob")
+
+        karaoke.merge_singers("Dvae", "Dave")
+
+        assert _singers(karaoke) == "Randomizer Bob Dave"
+
+    def test_with_the_setting_off_neither_reorders_the_queue(self, karaoke):
+        self._sing(karaoke, "Dave Bob Dvae")
+        self._queue_unbalanced(karaoke, "Randomizer Dvae Dave Bob")
+        karaoke.preferences.set("enable_fair_queue", False)
+
+        karaoke.rename_singer("Dvae", "Davey")
+        assert _singers(karaoke) == "Randomizer Davey Dave Bob"
+
+        karaoke.merge_singers("Davey", "Dave")
+        assert _singers(karaoke) == "Randomizer Dave Dave Bob"
+
+    def test_a_device_taking_a_new_name_leaves_the_order_alone(self, karaoke):
+        """Nothing moved and nothing is announced, so no reorder may go unseen."""
+        self._queue_unbalanced(karaoke, "Ann Ann Bob")
+
+        assert karaoke.rename_singer("Dvae", "Davey") == "adopt"
+
+        assert _singers(karaoke) == "Ann Ann Bob"
 
 
 class TestDeleteSinger:

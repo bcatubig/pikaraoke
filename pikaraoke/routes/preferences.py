@@ -32,6 +32,8 @@ def change_preferences(form):
         broadcast_event("preferences_update", {"key": preference, "value": val})
         if preference in _SCORE_PHRASE_KEYS:
             broadcast_event("score_phrases_update", _get_active_score_phrases(k))
+        if preference == "enable_fair_queue":
+            k.queue_manager.smart_queue_setting_changed()
     return jsonify([success, message])
 
 
@@ -48,4 +50,5 @@ def clear_preferences():
         k.update_now_playing_socket()
         broadcast_event("preferences_reset", PreferenceManager.DEFAULTS)
         broadcast_event("score_phrases_update", _get_active_score_phrases(k))
+        k.queue_manager.smart_queue_setting_changed()
     return jsonify([success, message])

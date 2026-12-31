@@ -83,6 +83,15 @@ class QueueManager:
         singing_order = self._singing_order()
         self.queue = self._smart_order(singing_order)
 
+    def smart_queue_setting_changed(self) -> None:
+        """Bring the queue in line with the smart queue setting, and announce it.
+
+        Turning the setting off keeps the current order, so that nothing jumps.
+        """
+        self.rebalance()
+        self._events.emit("queue_update")
+        self._events.emit("now_playing_update")
+
     def _singing_order(self) -> list[str]:
         """This session's singers in lower case, whoever sang longest ago first."""
         order = self._get_singing_order() if self._get_singing_order else []
@@ -232,8 +241,8 @@ class QueueManager:
         """Re-attribute every queued item from old_name to new_name, and count them.
 
         Matched case-insensitively, as the cap and smart queue match names. Emits
-        nothing: the caller moves the singer row and the song on screen too and
-        announces the whole rename at once.
+        nothing and leaves the order alone: the caller moves the singer row and
+        the song on screen too, then rebalances and announces it all at once.
         """
         old = old_name.lower()
         moved = 0
@@ -381,8 +390,10 @@ class QueueManager:
             return self.reorder(index, index + 1)
 
         if action == "delete":
-            logging.info("Deleting song from queue: " + song_path)
+            # Before logging, which can yield and leave the index pointing elsewhere.
             del self.queue[index]
+            logging.info("Deleted song from queue: " + song_path)
+            self.rebalance()
             self._events.emit("queue_update")
             self._events.emit("now_playing_update")
             return True
