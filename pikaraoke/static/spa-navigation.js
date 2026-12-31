@@ -303,6 +303,32 @@
         return d;
     };
 
+    // Skipping stops a song mid-play, so it confirms first.
+    window.confirmSkip = function () {
+        const t = window.translations;
+        window.confirmAction({
+            title: t.skipTitle,
+            message: t.confirmSkipTrack,
+            confirmLabel: t.skipAction,
+            confirmIcon: 'ph-skip-forward'
+        }).done(function () {
+            $.post(window.pikaraokeConfig.basePath + '/api/skip');
+        });
+    };
+
+    // Restarting loses the singer's place, so it confirms first.
+    window.confirmRestart = function () {
+        const t = window.translations;
+        window.confirmAction({
+            title: t.restartTitle,
+            message: t.confirmRestartTrack,
+            confirmLabel: t.restartAction,
+            confirmIcon: 'ph-arrow-counter-clockwise'
+        }).done(function () {
+            $.post(window.pikaraokeConfig.basePath + '/api/restart');
+        });
+    };
+
     // A name's lock state, for the dialog to decide claim vs log in vs plain.
     function fetchSingerStatus(name) {
         return $.getJSON(window.pikaraokeConfig.statusUrl, { name: name || '' });
