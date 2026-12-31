@@ -47,8 +47,9 @@ def clear_preferences():
     k = get_karaoke_instance()
     success, message = k.preferences.reset_all()
     if success:
-        k.update_now_playing_socket()
+        # Pushes now_playing as well, ahead of the reset: a splash decides whether to
+        # play its background media off the autoplay it carries.
+        k.queue_manager.smart_queue_setting_changed()
         broadcast_event("preferences_reset", PreferenceManager.DEFAULTS)
         broadcast_event("score_phrases_update", _get_active_score_phrases(k))
-        k.queue_manager.smart_queue_setting_changed()
     return jsonify([success, message])

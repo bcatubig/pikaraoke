@@ -11,7 +11,7 @@ from pikaraoke.lib.events import EventSystem
 from pikaraoke.lib.preference_manager import PreferenceManager
 from pikaraoke.lib.queue_manager import QueueManager
 from pikaraoke.routes.preferences import preferences_bp
-from tests.conftest import StubAdminAuth
+from tests.conftest import StubAdminAuth, record_events
 
 ROUTE_PREFIX = "pikaraoke.routes.preferences"
 
@@ -167,6 +167,22 @@ class TestSmartQueueSetting:
 
         assert self._pinned(karaoke) == ["B1"]
         assert self._singers(karaoke) == "A A B A A B"
+
+    def test_a_reset_pushes_now_playing_once_and_before_the_defaults(
+        self, client, karaoke, route_mocks
+    ):
+        """A splash judges the defaults by the autoplay that now_playing carries."""
+        sent = record_events(karaoke.queue_manager._events, "queue_update", "now_playing_update")
+        route_mocks["broadcast"].side_effect = lambda event, *_: sent.append((event, None))
+
+        client.post("/api/clear_preferences")
+
+        assert [event for event, _ in sent] == [
+            "queue_update",
+            "now_playing_update",
+            "preferences_reset",
+            "score_phrases_update",
+        ]
 
     def test_resetting_every_preference_clears_the_pins_and_keeps_the_order(self, client, karaoke):
         client.post("/api/change_preferences", data={"pref": "enable_fair_queue", "val": "true"})
