@@ -35,6 +35,9 @@ class QueueManager:
         get_open_performer: Callable[[], str | None] | None = None,
     ) -> None:
         self.queue: list[dict[str, Any]] = []
+        # The last song put back at the front to restart. Matters only while it is
+        # at the head of the queue, so nothing needs to clear it.
+        self._recued_song: dict[str, Any] | None = None
         self._preferences = preferences
         self._events = events
         self._get_now_playing_user = get_now_playing_user
@@ -169,11 +172,13 @@ class QueueManager:
         fixed: dict[int, dict[str, Any]] = {}
         waiting: dict[str, list[dict[str, Any]]] = {}
         filler: list[dict[str, Any]] = []
+        # A song about to restart is still the current one: up next is behind it.
+        up_next = 1 if self.queue and self.queue[0] is self._recued_song else 0
         for index, item in enumerate(self.queue):
             singer = item["user"].lower()
             # The song up next stays put, so nobody is bumped while getting ready,
             # and so does every song the host placed by hand.
-            if index == 0 or item["pinned"]:
+            if index <= up_next or item["pinned"]:
                 fixed[index] = item
             elif singer in PLACEHOLDER_SINGERS:
                 filler.append(item)
@@ -189,7 +194,10 @@ class QueueManager:
         add_to_front: bool = False,
         log_action: bool = True,
     ) -> list[bool | str]:
-        """Add a song to the queue. Returns [success, message]."""
+        """Add a song to the queue. Returns [success, message].
+
+        add_to_front is for restarting the song on screen, not for jumping the queue.
+        """
         title = self._resolve_title(song_path)
 
         if self.is_song_in_queue(song_path):
@@ -221,6 +229,7 @@ class QueueManager:
                 _("%s added to top of queue: %s") % (user, queue_item["title"]),
                 "info",
             )
+            self._recued_song = queue_item
             self.queue.insert(0, queue_item)
         else:
             if log_action:

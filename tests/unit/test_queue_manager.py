@@ -333,6 +333,14 @@ class TestSmartQueue:
         stage.add("C", add_to_front=True)
         assert stage.singers == "C A A B"
 
+    def test_restarting_a_song_does_not_cost_the_next_singer_their_place(self, stage):
+        """H is up next, though B and C have waited longer."""
+        stage.sung = ["B", "C", "H", "A"]
+        stage.add("H B C")
+        stage.add("A", add_to_front=True)
+        stage.add("D")
+        assert stage.titles == "A1 H1 D1 B1 C1"
+
     def test_a_batch_of_random_songs_stays_behind_the_singers(self, preferences, events):
         preferences.set("enable_fair_queue", True)
         qm = QueueManager(

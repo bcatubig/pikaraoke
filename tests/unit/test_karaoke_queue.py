@@ -592,14 +592,14 @@ class TestSongAddedAsAnotherEnds:
         assert _singers(karaoke) == "Randomizer Bob Dee Ann Randomizer"
 
     def test_a_transposed_song_is_its_singers_turn_until_it_is_back(self, karaoke):
-        self._queue(karaoke, "Ann Bob")
+        self._queue(karaoke, "Randomizer Ann Bob")
         self._put_on_screen(karaoke, "Ann")
 
         self._add_during_cleanup(karaoke, "Cat", lambda: karaoke.transpose_current(2))
-        assert _singers(karaoke) == "Ann Bob Cat Ann"
+        assert _singers(karaoke) == "Ann Randomizer Bob Cat Ann"
 
         self._queue(karaoke, "Dee")
-        assert _singers(karaoke) == "Ann Bob Cat Dee Ann"
+        assert _singers(karaoke) == "Ann Randomizer Bob Cat Dee Ann"
 
     def test_a_restarted_song_the_host_drops_is_nobodys_turn(self, karaoke):
         """Re-cued to wait and then deleted, it was never sung."""
