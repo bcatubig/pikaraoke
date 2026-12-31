@@ -9,6 +9,7 @@ import pytest
 from pikaraoke.lib.events import EventSystem
 from pikaraoke.lib.preference_manager import PreferenceManager
 from pikaraoke.lib.queue_manager import QueueManager
+from tests.conftest import QUEUE_ANNOUNCEMENTS, record_events
 
 
 def extract_title(path: str, *args) -> str:
@@ -385,9 +386,7 @@ class TestSmartQueue:
     ):
         """Announced after the reorder, so that open queue pages fetch the new order."""
         stage.add_unbalanced("A A A A B B")
-        seen = []
-        for event in ("queue_update", "now_playing_update", "notification"):
-            events.on(event, lambda *_, event=event: seen.append((event, stage.singers)))
+        seen = record_events(events, *QUEUE_ANNOUNCEMENTS, snapshot=lambda: stage.singers)
 
         preferences.set("enable_fair_queue", True)
         stage.qm.smart_queue_setting_changed()
@@ -519,9 +518,7 @@ class TestPinnedSongs:
     def test_unpinning_a_song_rebalances_the_queue_and_announces_it(self, stage, events):
         stage.add("A B A B")
         stage.move("A2", "up")
-        seen = []
-        for event in ("queue_update", "now_playing_update", "notification"):
-            events.on(event, lambda *_, event=event: seen.append((event, stage.pins)))
+        seen = record_events(events, *QUEUE_ANNOUNCEMENTS, snapshot=lambda: stage.pins)
 
         assert stage.unpin("A2")
 

@@ -63,6 +63,18 @@ class StubAdminAuth:
         return "not-the-session-cookie"
 
 
+def record_events(events: EventSystem, *names: str, snapshot=lambda: None) -> list[tuple]:
+    """Collect each named event as it goes out, beside what `snapshot` reads then."""
+    seen: list[tuple] = []
+    for name in names:
+        events.on(name, lambda *_, name=name: seen.append((name, snapshot())))
+    return seen
+
+
+# What a change to the queue may announce: the updates, and the pop-ups it must not.
+QUEUE_ANNOUNCEMENTS = ("queue_update", "now_playing_update", "notification")
+
+
 def make_route_app(blueprint, linked_endpoints, admin: bool = True):
     """A Flask app with just enough wiring to render one blueprint's templates.
 

@@ -8,6 +8,7 @@ from pikaraoke.karaoke import SongInUseError
 from pikaraoke.lib.play_history_manager import PlayHistoryManager
 from pikaraoke.lib.playback_controller import PlaybackController, PlaybackResult
 from pikaraoke.lib.singer_manager import SingerManager
+from tests.conftest import QUEUE_ANNOUNCEMENTS, record_events
 
 
 def _singers(karaoke) -> str:
@@ -442,10 +443,7 @@ class TestSmartQueueFollowsTheSinger:
     @staticmethod
     def _announced(k):
         """The running order as each later event goes out, by event name."""
-        seen = []
-        for event in ("queue_update", "now_playing_update", "notification"):
-            k.events.on(event, lambda *_, event=event: seen.append((event, _singers(k))))
-        return seen
+        return record_events(k.events, *QUEUE_ANNOUNCEMENTS, snapshot=lambda: _singers(k))
 
     def test_a_renamed_singer_keeps_the_turns_they_have_had(self, karaoke):
         """Under a name history did not know, Davey would go first as a newcomer."""
