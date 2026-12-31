@@ -1,0 +1,165 @@
+# PiKaraoke settings reference. PiKaraoke does not read this file.
+#
+# Copy the lines you want into the [USERPREFERENCES] section of config.ini,
+# remove the leading "# ", then restart PiKaraoke. config.ini lives in:
+#   Linux, macOS, Raspberry Pi: ~/.pikaraoke/config.ini
+#   Windows: %APPDATA%\pikaraoke\config.ini
+#
+# - Values shown are the defaults, except preferred_language (no default).
+# - Put comments on their own line: text after a value becomes part of it.
+# - Write a literal percent sign as %%.
+# - PiKaraoke rewrites config.ini when a setting is saved, which strips
+#   all comments from it. That is why this reference is a separate file.
+# - Command-line flags override config.ini and are saved into it.
+
+[USERPREFERENCES]
+
+# --- General ---
+
+# Web interface language: en, de_DE, es_VE, fi_FI, fr_FR, id_ID, it_IT, ja_JP,
+# ko_KR, nl_NL, nb_NO, pt_BR, ru_RU, th_TH, zh_Hans_CN, zh_Hant_TW
+# preferred_language = en
+
+# Prevent the host machine from sleeping while PiKaraoke is running
+# keep_awake = False
+
+# --- Splash screen ---
+
+# Hide the URL
+# hide_url = False
+
+# Hide the QR code
+# hide_qr_code = False
+
+# Hide the logo in the centre of the screen
+# hide_logo = False
+
+# Hide the session name shown under the logo
+# hide_session_name = False
+
+# Hide notifications
+# hide_notifications = False
+
+# Hide everything shown on top of video (current/next song, QR code, URL)
+# hide_overlay = False
+
+# Show the digital clock
+# show_splash_clock = False
+
+# Size multiplier for the overlays, 0.5 to 4 (e.g. 1.5 for a distant TV)
+# splash_scale = 1.0
+
+# Seconds to wait on the splash screen between songs
+# splash_delay = 2
+
+# Seconds before the screensaver begins; 0 disables it
+# screensaver_timeout = 300
+
+# --- Background music and video ---
+
+# Turn off splash screen background music
+# disable_bg_music = False
+
+# Background music volume, 0 to 1
+# bg_music_volume = 0.3
+
+# Turn off splash screen background video
+# disable_bg_video = False
+
+# --- Playback and audio ---
+
+# Initial player volume, 0 to 1
+# volume = 0.85
+
+# Even out volume between songs; may be slow on weaker devices
+# normalize_audio = False
+
+# Audio/video sync in seconds: negative advances audio, positive delays it
+# avsync = 0
+
+# Finish transcoding before playback starts; more compatible, longer wait
+# complete_transcode_before_play = False
+
+# Transcode buffer in kilobytes; raise it if songs cut off early.
+# Ignored when complete_transcode_before_play is on.
+# buffer_size = 150
+
+# Sharpen CDG graphics on the server; uses more CPU
+# cdg_pixel_scaling = False
+
+# Show your own media behind CDG lyrics; also needs the --cdg-bg-media-path flag
+# cdg_background = False
+
+# Microphone settings as JSON, managed by PiKaraoke; best left alone
+# mic_settings = {}
+
+# --- Watching on phones ---
+
+# Let singers watch the playing video on their phones, synced to the TV
+# enable_phone_video = False
+
+# Phones that can watch at once, 1 to 9; each one adds to Wi-Fi use
+# max_phone_watchers = 3
+
+# --- Queue and singers ---
+
+# Play the next song automatically; False waits for an admin to start each one
+# autoplay = True
+
+# Songs each user can have in the queue; 0 is unlimited
+# limit_user_songs_by = 0
+
+# Smart queue: reorder so singers take turns, longest wait first
+# enable_fair_queue = False
+
+# Require singers to lock their name with a password before queueing
+# require_singer_password = False
+
+# --- Scoring ---
+
+# Turn off the score screen after each song
+# disable_score = False
+
+# Custom score phrases, separated by |  (empty uses the built-in ones)
+# Example: low_score_phrases = Could be better...|Keep practising!
+# low_score_phrases =
+# mid_score_phrases =
+# high_score_phrases =
+
+# --- Song library and downloads ---
+
+# Download higher quality video; uses more CPU and bandwidth
+# high_quality = False
+
+# Songs shown per page on the Songs page
+# browse_results_per_page = 100
+
+# Add a Folders view to the Songs page when the library has subfolders
+# enable_folder_browsing = False
+
+# Strip noise words like "Karaoke Version HD" from YouTube titles
+# enable_title_tidy = False
+
+# Rename new downloads automatically on an exact iTunes artist and title match
+# enable_autorename_downloads = False
+
+# Song name suggestions: provider (itunes is the only one supported)
+# metadata_provider = itunes
+
+# Two-letter country code for iTunes searches
+# itunes_search_country = US
+
+# Order of suggested song names: artist_title or title_artist
+# suggestion_name_order = artist_title
+
+# --- Backups ---
+
+# Directory for database backups; empty uses a backups folder beside config.ini's
+# default location
+# backup_path =
+
+# Back up the database when the server starts
+# backup_on_startup = True
+
+# Backups to keep before the oldest are deleted, 1 to 999
+# keep_backups = 10
