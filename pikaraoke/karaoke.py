@@ -353,6 +353,7 @@ class Karaoke:
             get_available_songs=lambda: self.song_manager.songs,
             # Bound late: play history is built below.
             get_singing_order=lambda: self.play_history.get_singing_order(),
+            get_open_performer=lambda: self.play_history.get_open_performer(),
         )
 
         # Singers own the one row per performer that plays and favourites hang

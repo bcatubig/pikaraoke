@@ -32,6 +32,7 @@ class QueueManager:
         filename_from_path: Callable[[str, bool], str] | None = None,
         get_available_songs: Callable[[], Any] | None = None,
         get_singing_order: Callable[[], list[str]] | None = None,
+        get_open_performer: Callable[[], str | None] | None = None,
     ) -> None:
         self.queue: list[dict[str, Any]] = []
         self._preferences = preferences
@@ -40,6 +41,7 @@ class QueueManager:
         self._filename_from_path = filename_from_path
         self._get_available_songs = get_available_songs
         self._get_singing_order = get_singing_order
+        self._get_open_performer = get_open_performer
 
     def is_song_in_queue(self, song_path: str) -> bool:
         """Check if a song is already in the queue."""
@@ -102,11 +104,12 @@ class QueueManager:
     def _singing_order(self) -> list[str]:
         """This session's singers in lower case, whoever sang longest ago first."""
         order = self._get_singing_order() if self._get_singing_order else []
-        now_playing = self._get_now_playing_user() if self._get_now_playing_user else None
-        if now_playing:
-            # History cannot count this one until it ends.
-            singer = now_playing.lower()
-            order = [name for name in order if name != singer] + [singer]
+        # History cannot count a song until it settles, which is shortly after the
+        # song leaves the screen: whoever sang it is then only on the open play.
+        for get_singer in (self._get_open_performer, self._get_now_playing_user):
+            singer = get_singer() if get_singer else None
+            if singer:
+                order = [name for name in order if name != singer.lower()] + [singer.lower()]
         return order
 
     def _smart_order(self, singing_order: list[str]) -> list[dict[str, Any]]:

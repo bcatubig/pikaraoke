@@ -1,9 +1,12 @@
 """Unit tests for Karaoke queue operations."""
 
+from unittest.mock import MagicMock, patch
+
 import pytest
 
 from pikaraoke.karaoke import SongInUseError
 from pikaraoke.lib.play_history_manager import PlayHistoryManager
+from pikaraoke.lib.playback_controller import PlaybackController
 from pikaraoke.lib.singer_manager import SingerManager
 
 
@@ -409,17 +412,18 @@ class TestMergeSingers:
         mock_karaoke.singer_manager.merge.assert_not_called()
 
 
+@pytest.fixture
+def karaoke(mock_karaoke):
+    """The mock's queue over the real singers table and play history."""
+    k = mock_karaoke
+    k.singer_manager = SingerManager(k.db, k.events, lambda path: path)
+    k.play_history = PlayHistoryManager(k.db, k.events, k.singer_manager)
+    yield k
+    k.db.close()
+
+
 class TestSmartQueueFollowsTheSinger:
     """Renames and merges rebalance once every trace of the old name has moved."""
-
-    @pytest.fixture
-    def karaoke(self, mock_karaoke):
-        """The mock's queue over the real singers table and play history."""
-        k = mock_karaoke
-        k.singer_manager = SingerManager(k.db, k.events, lambda path: path)
-        k.play_history = PlayHistoryManager(k.db, k.events, k.singer_manager)
-        yield k
-        k.db.close()
 
     @staticmethod
     def _sing(k, singers):
@@ -504,6 +508,112 @@ class TestSmartQueueFollowsTheSinger:
         assert karaoke.rename_singer("Dvae", "Davey") == "adopt"
 
         assert _singers(karaoke) == "Ann Ann Bob"
+
+
+class TestSongAddedAsAnotherEnds:
+    """end_song clears the screen, then sleeps before history hears of the end.
+
+    A song added meanwhile rebalances the queue with the singer in neither place.
+    """
+
+    PLAYBACK = "17264398115502847361"
+
+    @pytest.fixture
+    def karaoke(self, karaoke):
+        """The real playback controller, with only the stream itself mocked."""
+        karaoke.playback_controller = PlaybackController(
+            karaoke.preferences, karaoke.events, lambda path, remove_youtube_id=True: path
+        )
+        karaoke.playback_controller.stream_manager = MagicMock()
+        return karaoke
+
+    def _put_on_screen(self, k, singer):
+        playback = k.playback_controller
+        playback.claim("/songs/on-screen---abc.mp4", singer)
+        playback.now_playing = "On Screen"
+        playback.playback_id = self.PLAYBACK
+        playback.start_song(self.PLAYBACK)
+        k.play_history.record_play(None, None, singer, "On Screen")
+
+    @staticmethod
+    def _add_during_cleanup(k, singer, end):
+        """Run `end`, with `singer` adding a song while it cleans up the stream."""
+
+        def add(_seconds):
+            assert k.playback_controller.now_playing_user is None
+            k.queue_manager.enqueue("/songs/late---abc.mp4", singer)
+
+        with patch("pikaraoke.lib.playback_controller.time.sleep", side_effect=add):
+            end()
+
+    def _end(self, k, reason):
+        return lambda: k.playback_controller.end_song(reason, self.PLAYBACK)
+
+    @staticmethod
+    def _queue(k, singers):
+        for singer in singers.split():
+            k.queue_manager.enqueue(f"/songs/s{len(k.queue_manager.queue)}---abc.mp4", singer)
+
+    def test_a_regular_has_had_the_turn_that_is_ending(self, karaoke):
+        for singer in ("Ann", "Bob"):
+            karaoke.play_history.record_play(None, None, singer, "A Song")
+            karaoke.events.emit("song_ended", "complete")
+        self._queue(karaoke, "Randomizer Ann Bob")
+        self._put_on_screen(karaoke, "Ann")
+
+        self._add_during_cleanup(karaoke, "Randomizer", self._end(karaoke, "complete"))
+
+        assert _singers(karaoke) == "Randomizer Bob Ann Randomizer"
+
+    def test_a_first_timer_is_no_longer_a_newcomer(self, karaoke):
+        self._queue(karaoke, "Randomizer Ann Bob")
+        self._put_on_screen(karaoke, "Ann")
+
+        self._add_during_cleanup(karaoke, "Cat", self._end(karaoke, "complete"))
+
+        assert _singers(karaoke) == "Randomizer Bob Ann Cat"
+
+    def test_the_turn_ending_does_not_count_towards_the_song_limit(self, karaoke):
+        """Once off the screen it frees a place, though history has yet to settle it."""
+        karaoke.preferences.set("limit_user_songs_by", 1)
+        self._put_on_screen(karaoke, "Ann")
+        assert karaoke.queue_manager.is_user_limited("Ann")
+
+        self._add_during_cleanup(karaoke, "Ann", self._end(karaoke, "complete"))
+
+        assert _singers(karaoke) == "Ann"
+
+    def test_an_early_skip_leaves_a_first_timer_a_newcomer(self, karaoke):
+        """They hold the stage only until history settles that the song was not sung."""
+        self._queue(karaoke, "Randomizer Ann Bob")
+        self._put_on_screen(karaoke, "Ann")
+
+        self._add_during_cleanup(karaoke, "Randomizer", karaoke.skip)
+        self._put_on_screen(karaoke, "Dee")
+        self._queue(karaoke, "Dee")
+        assert _singers(karaoke) == "Randomizer Bob Dee Ann Randomizer"
+
+    def test_a_transposed_song_is_its_singers_turn_until_it_is_back(self, karaoke):
+        self._queue(karaoke, "Ann Bob")
+        self._put_on_screen(karaoke, "Ann")
+
+        self._add_during_cleanup(karaoke, "Cat", lambda: karaoke.transpose_current(2))
+        assert _singers(karaoke) == "Ann Bob Cat Ann"
+
+        self._queue(karaoke, "Dee")
+        assert _singers(karaoke) == "Ann Bob Cat Dee Ann"
+
+    def test_a_restarted_song_the_host_drops_is_nobodys_turn(self, karaoke):
+        """Re-cued to wait and then deleted, it was never sung."""
+        karaoke.preferences.set("autoplay", False)
+        self._put_on_screen(karaoke, "Ann")
+        self._add_during_cleanup(karaoke, "Randomizer", karaoke.restart)
+        assert _singers(karaoke) == "Ann Randomizer"
+
+        karaoke.skip()
+        self._queue(karaoke, "Ann Bob")
+
+        assert _singers(karaoke) == "Randomizer Ann Bob"
 
 
 class TestDeleteSinger:

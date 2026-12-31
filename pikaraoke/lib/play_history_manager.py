@@ -527,6 +527,16 @@ class PlayHistoryManager:
         if self._current_performer and self._current_performer.lower() == old_name.lower():
             self._current_performer = new_name
 
+    def get_open_performer(self) -> str | None:
+        """Return the singer of the play that has yet to settle, or None.
+
+        Unlike the singer on screen, this lasts until the play is on record, so a
+        singer is never in neither place as their song ends. A play held open for
+        a restart names nobody: its song is back in the queue, where it may yet
+        be deleted unsung.
+        """
+        return None if self._resuming else self._current_performer
+
     def _forget_deleted_play(self) -> None:
         """Drop the in-flight bookkeeping when a reset has taken its row away.
 

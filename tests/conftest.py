@@ -263,6 +263,9 @@ class MockPlayHistory:
     def get_singing_order(self) -> list[str]:
         return self.singing_order
 
+    def get_open_performer(self) -> str | None:
+        return self._current_performer
+
     def get_current_session_name(self) -> str | None:
         return self.session["name"] if self.session else None
 
@@ -329,6 +332,7 @@ class MockKaraoke:
             filename_from_path=SongManager.filename_from_path,
             get_available_songs=lambda: self.song_manager.songs,
             get_singing_order=lambda: self.play_history.get_singing_order(),
+            get_open_performer=lambda: self.play_history.get_open_performer(),
         )
 
     @property

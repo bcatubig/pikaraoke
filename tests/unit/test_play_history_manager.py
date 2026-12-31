@@ -733,6 +733,27 @@ class TestGetSingingOrder:
         assert history.get_singing_order() == []
 
 
+class TestGetOpenPerformer:
+    """Who the smart queue counts as on stage once the screen has been cleared."""
+
+    def test_names_the_singer_until_their_song_ends(self, history, events, song_id):
+        assert history.get_open_performer() is None
+
+        history.record_play(song_id, None, "Alice", "A Song")
+        assert history.get_open_performer() == "Alice"
+
+        events.emit("song_ended", "complete")
+        assert history.get_open_performer() is None
+
+    def test_a_song_waiting_to_restart_names_nobody(self, history, events, song_id):
+        history.record_play(song_id, None, "Alice", "A Song")
+        events.emit("song_ended", "transpose")
+        assert history.get_open_performer() is None
+
+        history.record_play(song_id, None, "Alice", "A Song")
+        assert history.get_open_performer() == "Alice"
+
+
 class TestGetTopSongs:
     def test_empty_when_nothing_played(self, history):
         assert history.get_top_songs() == []
