@@ -524,28 +524,8 @@
 			$.post(window.pikaraokeConfig.basePath + "/api/vol_down");
 		});
 
-		$("#restart").click(function () {
-			window.confirmAction({
-				title: window.translations.restartTitle,
-				message: window.translations.confirmRestartTrack,
-				confirmLabel: window.translations.restartAction,
-				confirmIcon: "ph-arrow-counter-clockwise"
-			}).done(function () {
-				$.post(window.pikaraokeConfig.basePath + "/api/restart");
-			});
-		});
-
-		// Playing: skipping stops a song mid-play, so it confirms first.
-		$("#skip").click(function () {
-			window.confirmAction({
-				title: window.translations.skipTitle,
-				message: window.translations.confirmSkipTrack,
-				confirmLabel: window.translations.skipAction,
-				confirmIcon: "ph-skip-forward"
-			}).done(function () {
-				$.post(window.pikaraokeConfig.basePath + "/api/skip");
-			});
-		});
+		$("#restart").click(function () { window.confirmRestart(lastNp.playback_id); });
+		$("#skip").click(function () { window.confirmSkip(lastNp.playback_id); });
 
 		// Pending: the cued song has not played, so skipping just drops it from the
 		// queue with no confirm, matching the queue page's delete.

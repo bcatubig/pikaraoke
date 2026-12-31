@@ -1,4 +1,4 @@
-"""Playback control routes: which widen to a singer's own turn, which stay the admin's.
+"""Playback control routes: who may use them, and which song they act on.
 
 The gate each relaxed route runs is the one predicate; one owner/non-owner/admin
 pass per route confirms it is wired, since the action itself is unchanged.
@@ -99,3 +99,43 @@ class TestPlayingControlsWidenToThePlayingSinger:
         get_instance.return_value = _karaoke()
         response = _client(admin=True).post(path)
         assert response.status_code == 200
+
+
+@pytest.mark.parametrize("action", ["skip", "restart"])
+@patch("pikaraoke.routes.controller.broadcast_event")
+@patch("pikaraoke.routes.controller.get_karaoke_instance")
+class TestSkipAndRestartActOnTheNamedPlayback:
+    """A confirm can arrive after its song ended; it must not hit the next singer's."""
+
+    @staticmethod
+    def _post(get_instance, action, is_playing=True, **form):
+        get_instance.return_value = k = _karaoke()
+        k.playback_controller.playback_id = "current"
+        k.playback_controller.is_playing = is_playing
+        response = _client(admin=True).post(f"/api/{action}", data=form)
+        assert response.status_code == 200
+        return getattr(k, action), response.get_json()["success"]
+
+    def test_the_named_playback_is_acted_on(self, get_instance, broadcast, action):
+        method, success = self._post(get_instance, action, playback_id="current")
+        assert success is True
+        method.assert_called_once_with()
+        broadcast.assert_called_once()
+
+    def test_an_ended_playback_is_ignored(self, get_instance, broadcast, action):
+        method, success = self._post(get_instance, action, playback_id="ended")
+        assert success is False
+        method.assert_not_called()
+        broadcast.assert_not_called()
+
+    def test_a_playback_still_loading_is_ignored(self, get_instance, broadcast, action):
+        """Skip would otherwise fall through to deleting the song queued behind it."""
+        method, success = self._post(get_instance, action, is_playing=False, playback_id="current")
+        assert success is False
+        method.assert_not_called()
+        broadcast.assert_not_called()
+
+    def test_naming_no_playback_acts_on_the_current_one(self, get_instance, _broadcast, action):
+        method, success = self._post(get_instance, action)
+        assert success is True
+        method.assert_called_once_with()
