@@ -198,7 +198,7 @@ class Karaoke:
             disable_bg_video: Disable background video.
             disable_score: Disable score screen.
             limit_user_songs_by: Max songs per user in queue (0 = unlimited).
-            enable_fair_queue: Order the queue round-robin so singers take turns.
+            enable_fair_queue: Smart queue: reorder the queue so singers take turns.
             avsync: Audio/video sync adjustment in seconds.
             config_file_path: Path to config.ini file.
             cdg_pixel_scaling: Upscale CDG server-side for players that cannot
@@ -352,7 +352,8 @@ class Karaoke:
             filename_from_path=self.song_manager.display_name_from_path,
             get_available_songs=lambda: self.song_manager.songs,
             # Bound late: play history is built below.
-            get_turns_taken=lambda: self.play_history.get_turns_taken(),
+            get_singing_order=lambda: self.play_history.get_singing_order(),
+            get_open_performer=lambda: self.play_history.get_open_performer(),
         )
 
         # Singers own the one row per performer that plays and favourites hang
@@ -838,6 +839,10 @@ class Karaoke:
                 self.playback_controller.now_playing_user = new_name
             self.play_history.rename_current_performer(old_name, new_name)
             owned = old_singer is not None or now_playing_matches or moved > 0
+            if owned:
+                # Only now that every trace of the old name has moved, or the
+                # singer would lose the turns they have had.
+                self.queue_manager.rebalance()
 
         if not owned:
             # Nothing moved: the device is just naming itself, stage A's behaviour.
@@ -872,6 +877,8 @@ class Karaoke:
             if (self.playback_controller.now_playing_user or "").lower() == loser_name.lower():
                 self.playback_controller.now_playing_user = survivor_name
             self.play_history.rename_current_performer(loser_name, survivor_name)
+            # Last, so that turns taken under either name count.
+            self.queue_manager.rebalance()
 
         self.events.emit("queue_update")
         self.events.emit("now_playing_update")
@@ -1187,18 +1194,23 @@ class Karaoke:
                     # Show the claimed song as loading: play_file blocks on the
                     # buffer next, and nothing else emits until it returns.
                     self.update_now_playing_socket()
+                    # The singer is read off the claim both here and below, not off
+                    # the popped song: a rename or merge while it loads moves only
+                    # the claim.
                     result = self.playback_controller.play_file(
-                        song["file"], song["user"], song["semitones"]
+                        song["file"], self.playback_controller.now_playing_user, song["semitones"]
                     )
 
                     # play_file() blocks only until the client connects, so this
                     # always lands before the song_ended that completes it.
                     if result.success:
+                        # A skip can land first and clear the claim.
+                        singer = self.playback_controller.now_playing_user or song["user"]
                         song_id, youtube_id = self.db.get_song_identity(song["file"])
                         self.play_history.record_play(
                             song_id,
                             youtube_id,
-                            song["user"],
+                            singer,
                             self.song_manager.display_name_from_path(song["file"]),
                         )
                     elif result.error:

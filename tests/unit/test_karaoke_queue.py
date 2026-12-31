@@ -1,8 +1,19 @@
 """Unit tests for Karaoke queue operations."""
 
+from unittest.mock import MagicMock, patch
+
 import pytest
 
 from pikaraoke.karaoke import SongInUseError
+from pikaraoke.lib.play_history_manager import PlayHistoryManager
+from pikaraoke.lib.playback_controller import PlaybackController, PlaybackResult
+from pikaraoke.lib.singer_manager import SingerManager
+from tests.conftest import QUEUE_ANNOUNCEMENTS, record_events
+
+
+def _singers(karaoke) -> str:
+    """The queue's singers in running order."""
+    return " ".join(item["user"] for item in karaoke.queue_manager.queue)
 
 
 class TestEnqueue:
@@ -319,168 +330,6 @@ class TestIsUserLimited:
         assert mock_karaoke.queue_manager.is_user_limited("User1") is True
 
 
-class TestFairQueuePosition:
-    """Tests for round-robin fair queue insertion."""
-
-    def test_fair_queue_empty_queue(self, mock_karaoke):
-        """Test insertion into empty queue goes to position 0."""
-        pos = mock_karaoke.queue_manager._calculate_fair_queue_position("UserA")
-        assert pos == 0
-
-    def test_fair_queue_first_song_each_user(self, mock_karaoke):
-        """Test that first songs from different users append in order."""
-        mock_karaoke.queue_manager.enqueue("/songs/song1---aaa.mp4", "UserA")
-        mock_karaoke.queue_manager.enqueue("/songs/song2---bbb.mp4", "UserB")
-        mock_karaoke.queue_manager.enqueue("/songs/song3---ccc.mp4", "UserC")
-
-        users = [item["user"] for item in mock_karaoke.queue_manager.queue]
-        assert users == ["UserA", "UserB", "UserC"]
-
-    def test_fair_queue_second_song_goes_after_first_round(self, mock_karaoke):
-        """Test that user's second song goes after all first-round songs."""
-        mock_karaoke.queue_manager.enqueue("/songs/song1---aaa.mp4", "UserA")
-        mock_karaoke.queue_manager.enqueue("/songs/song2---bbb.mp4", "UserB")
-        mock_karaoke.queue_manager.enqueue("/songs/song3---ccc.mp4", "UserA")  # UserA's second
-
-        users = [item["user"] for item in mock_karaoke.queue_manager.queue]
-        assert users == ["UserA", "UserB", "UserA"]
-
-    def test_fair_queue_interleaves_users(self, mock_karaoke):
-        """Test round-robin interleaving: A1, B1, A2, B2 not A1, A2, B1, B2."""
-        mock_karaoke.queue_manager.enqueue("/songs/a1---aaa.mp4", "UserA")
-        mock_karaoke.queue_manager.enqueue("/songs/a2---bbb.mp4", "UserA")
-        mock_karaoke.queue_manager.enqueue("/songs/b1---ccc.mp4", "UserB")
-        mock_karaoke.queue_manager.enqueue("/songs/b2---ddd.mp4", "UserB")
-
-        users = [item["user"] for item in mock_karaoke.queue_manager.queue]
-        # B's first song should slot in after A's first, before A's second
-        assert users == ["UserA", "UserB", "UserA", "UserB"]
-
-    def test_fair_queue_three_users_complex(self, mock_karaoke):
-        """Test fair queuing with three users adding multiple songs."""
-        # UserA adds 3 songs in a row
-        mock_karaoke.queue_manager.enqueue("/songs/a1---a01.mp4", "UserA")
-        mock_karaoke.queue_manager.enqueue("/songs/a2---a02.mp4", "UserA")
-        mock_karaoke.queue_manager.enqueue("/songs/a3---a03.mp4", "UserA")
-        # UserB adds 1 song
-        mock_karaoke.queue_manager.enqueue("/songs/b1---b01.mp4", "UserB")
-        # UserC adds 1 song
-        mock_karaoke.queue_manager.enqueue("/songs/c1---c01.mp4", "UserC")
-
-        users = [item["user"] for item in mock_karaoke.queue_manager.queue]
-        # Expected: A1, B1, C1, A2, A3 (B and C slot into round 0)
-        assert users == ["UserA", "UserB", "UserC", "UserA", "UserA"]
-
-    def test_fair_queue_late_joiner_gets_fair_position(self, mock_karaoke):
-        """Test that a new user joining late gets fair position."""
-        # UserA adds 2 songs
-        mock_karaoke.queue_manager.enqueue("/songs/a1---a01.mp4", "UserA")
-        mock_karaoke.queue_manager.enqueue("/songs/a2---a02.mp4", "UserA")
-        # UserB joins and adds their first song
-        mock_karaoke.queue_manager.enqueue("/songs/b1---b01.mp4", "UserB")
-
-        users = [item["user"] for item in mock_karaoke.queue_manager.queue]
-        # B's first song goes after A's first (round 0), before A's second
-        assert users == ["UserA", "UserB", "UserA"]
-
-    def test_fair_queue_preserves_add_to_front(self, mock_karaoke):
-        """Test that add_to_front bypasses fair queue logic."""
-        mock_karaoke.queue_manager.enqueue("/songs/a1---a01.mp4", "UserA")
-        mock_karaoke.queue_manager.enqueue("/songs/b1---b01.mp4", "UserB")
-        mock_karaoke.queue_manager.enqueue("/songs/a2---a02.mp4", "UserA", add_to_front=True)
-
-        # add_to_front should still put song at position 0
-        assert mock_karaoke.queue_manager.queue[0]["file"] == "/songs/a2---a02.mp4"
-
-    def test_fair_queue_counts_the_song_on_screen(self, mock_karaoke):
-        """The singer at the microphone has had their turn for this round."""
-        qm = mock_karaoke.queue_manager
-        for index in range(1, 6):
-            qm.enqueue(f"/songs/a{index}---a0{index}.mp4", "UserA")
-        # UserA's first song leaves the queue for the screen.
-        qm.pop_next()
-        mock_karaoke.playback_controller.now_playing_user = "UserA"
-
-        qm.enqueue("/songs/b1---b01.mp4", "UserB")
-        qm.enqueue("/songs/c1---c01.mp4", "UserC")
-
-        users = [item["user"] for item in qm.queue]
-        # Both newcomers sing before UserA's second, not after it.
-        assert users == ["UserB", "UserC", "UserA", "UserA", "UserA", "UserA"]
-
-    def test_fair_queue_counts_songs_already_sung(self, mock_karaoke):
-        """Turns carry across an empty queue, where position alone forgets them."""
-        mock_karaoke.play_history.turns_taken = {"usera": 2}
-
-        mock_karaoke.queue_manager.enqueue("/songs/a3---a03.mp4", "UserA")
-        mock_karaoke.queue_manager.enqueue("/songs/b1---b01.mp4", "UserB")
-
-        users = [item["user"] for item in mock_karaoke.queue_manager.queue]
-        assert users == ["UserB", "UserA"]
-
-    def test_fair_queue_matches_singers_case_insensitively(self, mock_karaoke):
-        """History keys on a folded name, so the queue has to look one up the same way."""
-        mock_karaoke.play_history.turns_taken = {"usera": 2}
-
-        mock_karaoke.queue_manager.enqueue("/songs/a3---a03.mp4", "usera")
-        mock_karaoke.queue_manager.enqueue("/songs/b1---b01.mp4", "UserB")
-
-        users = [item["user"] for item in mock_karaoke.queue_manager.queue]
-        assert users == ["UserB", "usera"]
-
-    def test_fair_queue_latecomer_cannot_claim_missed_rounds(self, mock_karaoke):
-        """Somebody walking in at midnight joins the round in progress."""
-        qm = mock_karaoke.queue_manager
-        mock_karaoke.play_history.turns_taken = {"usera": 3, "userb": 3}
-        mock_karaoke.playback_controller.now_playing_user = "UserA"
-        qm.enqueue("/songs/b4---b04.mp4", "UserB")
-
-        qm.enqueue("/songs/c1---c01.mp4", "UserC")
-        qm.enqueue("/songs/c2---c02.mp4", "UserC")
-
-        users = [item["user"] for item in qm.queue]
-        # UserC has sung nothing, so they lead the round, but the three rounds
-        # they missed are gone: the second song waits its turn behind UserB.
-        assert users == ["UserC", "UserB", "UserC"]
-
-    def test_fair_queue_ranks_the_under_served_first(self, mock_karaoke):
-        """Within the round in progress, fewest turns sung goes first."""
-        qm = mock_karaoke.queue_manager
-        mock_karaoke.play_history.turns_taken = {"usera": 5, "userb": 3, "userc": 1}
-
-        qm.enqueue("/songs/a6---a06.mp4", "UserA")
-        qm.enqueue("/songs/b4---b04.mp4", "UserB")
-        qm.enqueue("/songs/c2---c02.mp4", "UserC")
-
-        users = [item["user"] for item in qm.queue]
-        # The cap holds them all to one round; it no longer levels them inside it.
-        assert users == ["UserC", "UserB", "UserA"]
-
-    def test_fair_queue_ignores_songs_the_system_queued(self, mock_karaoke):
-        """Filler nobody asked for holds no turn, so it cannot flatten the rounds."""
-        qm = mock_karaoke.queue_manager
-        mock_karaoke.play_history.turns_taken = {"randomizer": 6, "usera": 2}
-
-        qm.enqueue("/songs/a3---a03.mp4", "UserA")
-        qm.enqueue("/songs/b1---b01.mp4", "UserB")
-
-        users = [item["user"] for item in qm.queue]
-        # UserB has sung nothing tonight, so six rounds of filler cannot demote them.
-        assert users == ["UserB", "UserA"]
-
-    def test_fair_queue_ignores_filler_on_screen(self, mock_karaoke):
-        """A random song at the microphone is nobody's turn either."""
-        qm = mock_karaoke.queue_manager
-        mock_karaoke.play_history.turns_taken = {"randomizer": 1, "usera": 1}
-        mock_karaoke.playback_controller.now_playing_user = "Randomizer"
-
-        qm.enqueue("/songs/a2---a02.mp4", "UserA")
-        qm.enqueue("/songs/b1---b01.mp4", "UserB")
-
-        users = [item["user"] for item in qm.queue]
-        assert users == ["UserB", "UserA"]
-
-
 class TestRenameSinger:
     """The orchestrator moving a singer across the queue, screen, history and row."""
 
@@ -562,6 +411,290 @@ class TestMergeSingers:
         assert mock_karaoke.merge_singers("Dvae", "Pikaraoke") == "reserved"
         assert mock_karaoke.merge_singers("Randomizer", "Dave") == "reserved"
         mock_karaoke.singer_manager.merge.assert_not_called()
+
+
+@pytest.fixture
+def karaoke(mock_karaoke):
+    """The mock's queue over the real singers table and play history."""
+    k = mock_karaoke
+    k.singer_manager = SingerManager(k.db, k.events, lambda path: path)
+    k.play_history = PlayHistoryManager(k.db, k.events, k.singer_manager)
+    yield k
+    k.db.close()
+
+
+class TestSmartQueueFollowsTheSinger:
+    """Renames and merges rebalance once every trace of the old name has moved."""
+
+    @staticmethod
+    def _sing(k, singers):
+        """Have each singer sing a song through, in turn."""
+        for singer in singers.split():
+            k.play_history.record_play(None, None, singer, "A Song")
+            k.events.emit("song_ended", "complete")
+
+    @staticmethod
+    def _queue_unbalanced(k, singers):
+        k.preferences.set("enable_fair_queue", False)
+        for number, singer in enumerate(singers.split()):
+            k.queue_manager.enqueue(f"/songs/s{number}---abc.mp4", singer)
+        k.preferences.set("enable_fair_queue", True)
+
+    @staticmethod
+    def _announced(k):
+        """The running order as each later event goes out, by event name."""
+        return record_events(k.events, *QUEUE_ANNOUNCEMENTS, snapshot=lambda: _singers(k))
+
+    def test_a_renamed_singer_keeps_the_turns_they_have_had(self, karaoke):
+        """Under a name history did not know, Davey would go first as a newcomer."""
+        self._sing(karaoke, "Bob Dvae")
+        self._queue_unbalanced(karaoke, "Randomizer Dvae Bob")
+        announced = self._announced(karaoke)
+
+        assert karaoke.rename_singer("Dvae", "Davey") == "renamed"
+
+        assert announced == [
+            ("queue_update", "Randomizer Bob Davey"),
+            ("now_playing_update", "Randomizer Bob Davey"),
+        ]
+
+    def test_a_singer_renamed_on_screen_is_still_having_their_turn(self, karaoke):
+        karaoke.playback_controller.now_playing_user = "Dvae"
+        self._queue_unbalanced(karaoke, "Randomizer Dvae Bob")
+
+        karaoke.rename_singer("Dvae", "Davey")
+
+        assert _singers(karaoke) == "Randomizer Bob Davey"
+
+    def test_a_merged_singer_has_had_the_turns_of_both_names(self, karaoke):
+        """Dave alone had waited longest; Dvae sang last."""
+        self._sing(karaoke, "Dave Bob Dvae")
+        self._queue_unbalanced(karaoke, "Randomizer Dave Dvae Bob Dave")
+        announced = self._announced(karaoke)
+
+        assert karaoke.merge_singers("Dvae", "Dave") == "merged"
+
+        assert announced == [
+            ("queue_update", "Randomizer Bob Dave Dave Dave"),
+            ("now_playing_update", "Randomizer Bob Dave Dave Dave"),
+        ]
+
+    def test_a_singer_merged_on_screen_is_still_having_their_turn(self, karaoke):
+        self._sing(karaoke, "Dvae Dave Bob")
+        karaoke.playback_controller.now_playing_user = "Dvae"
+        self._queue_unbalanced(karaoke, "Randomizer Dave Bob")
+
+        karaoke.merge_singers("Dvae", "Dave")
+
+        assert _singers(karaoke) == "Randomizer Bob Dave"
+
+    def test_with_the_setting_off_neither_reorders_the_queue(self, karaoke):
+        self._sing(karaoke, "Dave Bob Dvae")
+        self._queue_unbalanced(karaoke, "Randomizer Dvae Dave Bob")
+        karaoke.preferences.set("enable_fair_queue", False)
+
+        karaoke.rename_singer("Dvae", "Davey")
+        assert _singers(karaoke) == "Randomizer Davey Dave Bob"
+
+        karaoke.merge_singers("Davey", "Dave")
+        assert _singers(karaoke) == "Randomizer Dave Dave Bob"
+
+    def test_a_device_taking_a_new_name_leaves_the_order_alone(self, karaoke):
+        """Nothing moved and nothing is announced, so no reorder may go unseen."""
+        self._queue_unbalanced(karaoke, "Ann Ann Bob")
+
+        assert karaoke.rename_singer("Dvae", "Davey") == "adopt"
+
+        assert _singers(karaoke) == "Ann Ann Bob"
+
+
+class TestSongAddedAsAnotherEnds:
+    """end_song clears the screen, then sleeps before history hears of the end.
+
+    A song added meanwhile rebalances the queue with the singer in neither place.
+    """
+
+    PLAYBACK = "17264398115502847361"
+
+    @pytest.fixture
+    def karaoke(self, karaoke):
+        """The real playback controller, with only the stream itself mocked."""
+        karaoke.playback_controller = PlaybackController(
+            karaoke.preferences, karaoke.events, lambda path, remove_youtube_id=True: path
+        )
+        karaoke.playback_controller.stream_manager = MagicMock()
+        return karaoke
+
+    def _put_on_screen(self, k, singer):
+        playback = k.playback_controller
+        playback.claim("/songs/on-screen---abc.mp4", singer)
+        playback.now_playing = "On Screen"
+        playback.playback_id = self.PLAYBACK
+        playback.start_song(self.PLAYBACK)
+        k.play_history.record_play(None, None, singer, "On Screen")
+
+    @staticmethod
+    def _add_during_cleanup(k, singer, end):
+        """Run `end`, with `singer` adding a song while it cleans up the stream."""
+
+        def add(_seconds):
+            assert k.playback_controller.now_playing_user is None
+            k.queue_manager.enqueue("/songs/late---abc.mp4", singer)
+
+        with patch("pikaraoke.lib.playback_controller.time.sleep", side_effect=add):
+            end()
+
+    def _end(self, k, reason):
+        return lambda: k.playback_controller.end_song(reason, self.PLAYBACK)
+
+    @staticmethod
+    def _queue(k, singers):
+        for singer in singers.split():
+            k.queue_manager.enqueue(f"/songs/s{len(k.queue_manager.queue)}---abc.mp4", singer)
+
+    def test_a_regular_has_had_the_turn_that_is_ending(self, karaoke):
+        for singer in ("Ann", "Bob"):
+            karaoke.play_history.record_play(None, None, singer, "A Song")
+            karaoke.events.emit("song_ended", "complete")
+        self._queue(karaoke, "Randomizer Ann Bob")
+        self._put_on_screen(karaoke, "Ann")
+
+        self._add_during_cleanup(karaoke, "Randomizer", self._end(karaoke, "complete"))
+
+        assert _singers(karaoke) == "Randomizer Bob Ann Randomizer"
+
+    def test_a_first_timer_is_no_longer_a_newcomer(self, karaoke):
+        self._queue(karaoke, "Randomizer Ann Bob")
+        self._put_on_screen(karaoke, "Ann")
+
+        self._add_during_cleanup(karaoke, "Cat", self._end(karaoke, "complete"))
+
+        assert _singers(karaoke) == "Randomizer Bob Ann Cat"
+
+    def test_the_turn_ending_does_not_count_towards_the_song_limit(self, karaoke):
+        """Once off the screen it frees a place, though history has yet to settle it."""
+        karaoke.preferences.set("limit_user_songs_by", 1)
+        self._put_on_screen(karaoke, "Ann")
+        assert karaoke.queue_manager.is_user_limited("Ann")
+
+        self._add_during_cleanup(karaoke, "Ann", self._end(karaoke, "complete"))
+
+        assert _singers(karaoke) == "Ann"
+
+    def test_an_early_skip_leaves_a_first_timer_a_newcomer(self, karaoke):
+        """They hold the stage only until history settles that the song was not sung."""
+        self._queue(karaoke, "Randomizer Ann Bob")
+        self._put_on_screen(karaoke, "Ann")
+
+        self._add_during_cleanup(karaoke, "Randomizer", karaoke.skip)
+        self._put_on_screen(karaoke, "Dee")
+        self._queue(karaoke, "Dee")
+        assert _singers(karaoke) == "Randomizer Bob Dee Ann Randomizer"
+
+    def test_a_transposed_song_is_its_singers_turn_until_it_is_back(self, karaoke):
+        self._queue(karaoke, "Randomizer Ann Bob")
+        self._put_on_screen(karaoke, "Ann")
+
+        self._add_during_cleanup(karaoke, "Cat", lambda: karaoke.transpose_current(2))
+        assert _singers(karaoke) == "Ann Randomizer Bob Cat Ann"
+
+        self._queue(karaoke, "Dee")
+        assert _singers(karaoke) == "Ann Randomizer Bob Cat Dee Ann"
+
+    def test_a_restarted_song_the_host_drops_is_nobodys_turn(self, karaoke):
+        """Re-cued to wait and then deleted, it was never sung."""
+        karaoke.preferences.set("autoplay", False)
+        self._put_on_screen(karaoke, "Ann")
+        self._add_during_cleanup(karaoke, "Randomizer", karaoke.restart)
+        assert _singers(karaoke) == "Ann Randomizer"
+
+        karaoke.skip()
+        self._queue(karaoke, "Ann Bob")
+
+        assert _singers(karaoke) == "Randomizer Ann Bob"
+
+
+class TestSingerRenamedWhileTheirSongLoads:
+    """play_file blocks for seconds on the buffer, while requests are still served."""
+
+    SONG = "/songs/loading---abc.mp4"
+
+    @pytest.fixture
+    def karaoke(self, karaoke):
+        """A run loop that starts the queued song and stops after one pass."""
+        k = karaoke
+        k.url = "http://test"
+        k.preferences.set("splash_delay", 0)
+        k.playback_controller = PlaybackController(
+            k.preferences, k.events, lambda path, remove_youtube_id=True: path
+        )
+        k.handle_run_loop = k.stop
+        k.queue_manager.enqueue(self.SONG, "Dvae")
+        return k
+
+    def _run(self, k, on_loading_shown=lambda: None, on_buffering=lambda: None):
+        """Start the queued song, acting as it is announced and as it buffers."""
+
+        def buffer(*_args):
+            on_buffering()
+            k.playback_controller.is_playing = True
+            return PlaybackResult(success=True, stream_uid="1726439811", stream_url="/s.m3u8")
+
+        def push(event, payload=None, **_kwargs):
+            # Still the queued name, so once renamed this does not come round again.
+            loading = event == "now_playing" and payload["now_loading"]
+            if loading and payload["now_playing_user"] == "Dvae":
+                on_loading_shown()
+
+        k.playback_controller.stream_manager = MagicMock()
+        k.playback_controller.stream_manager.play_file.side_effect = buffer
+        k.socketio = MagicMock()
+        k.socketio.emit.side_effect = push
+        with patch("pikaraoke.lib.playback_controller.os.path.isfile", return_value=True):
+            k.run()
+
+    @staticmethod
+    def _performers(k):
+        return [play["performer"] for play in k.play_history.get_plays()]
+
+    @pytest.mark.parametrize("moment", ["on_loading_shown", "on_buffering"])
+    def test_the_play_is_recorded_under_the_new_name(self, karaoke, moment):
+        self._run(karaoke, **{moment: lambda: karaoke.rename_singer("Dvae", "Davey")})
+
+        assert karaoke.playback_controller.now_playing_user == "Davey"
+        assert self._performers(karaoke) == ["Davey"]
+
+    def test_the_play_is_recorded_under_the_name_merged_into(self, karaoke):
+        for name in ("Dvae", "Dave"):
+            karaoke.singer_manager.get_or_create(name)
+
+        self._run(karaoke, on_buffering=lambda: karaoke.merge_singers("Dvae", "Dave"))
+
+        assert karaoke.playback_controller.now_playing_user == "Dave"
+        assert self._performers(karaoke) == ["Dave"]
+
+    def test_a_restart_is_still_the_same_play(self, karaoke):
+        karaoke.play_history.record_play(None, None, "Dvae", "loading")
+        karaoke.events.emit("song_ended", "transpose")
+
+        self._run(karaoke, on_buffering=lambda: karaoke.rename_singer("Dvae", "Davey"))
+
+        assert self._performers(karaoke) == ["Davey"]
+
+    def test_a_song_skipped_as_it_starts_does_not_stop_the_run_loop(self, karaoke):
+        """The skip clears the singer before the play is recorded."""
+        controller = karaoke.playback_controller
+        start = controller.play_file
+
+        def start_then_skip(*args):
+            result = start(*args)
+            controller.skip()
+            return result
+
+        with patch.object(controller, "play_file", side_effect=start_then_skip):
+            self._run(karaoke)
+
+        assert self._performers(karaoke) == ["Dvae"]
 
 
 class TestDeleteSinger:

@@ -527,6 +527,16 @@ class PlayHistoryManager:
         if self._current_performer and self._current_performer.lower() == old_name.lower():
             self._current_performer = new_name
 
+    def get_open_performer(self) -> str | None:
+        """Return the singer of the play that has yet to settle, or None.
+
+        Unlike the singer on screen, this lasts until the play is on record, so a
+        singer is never in neither place as their song ends. A play held open for
+        a restart names nobody: its song is back in the queue, where it may yet
+        be deleted unsung.
+        """
+        return None if self._resuming else self._current_performer
+
     def _forget_deleted_play(self) -> None:
         """Drop the in-flight bookkeeping when a reset has taken its row away.
 
@@ -694,27 +704,27 @@ class PlayHistoryManager:
         )
         return [dict(row) for row in rows]
 
-    def get_turns_taken(self) -> dict[str, int]:
-        """Return how many songs each singer has sung through tonight, keyed lower-case.
+    def get_singing_order(self) -> list[str]:
+        """Return tonight's singers in lower case, whoever sang longest ago first.
 
-        What the fair queue shares turns out against, so it is scoped to the
-        active session and counts neither skipped songs nor the one on screen,
-        whose row does not settle until it ends.
+        What the smart queue shares turns out by, so it is scoped to the active
+        session and counts neither skipped songs nor the one on screen, whose
+        row does not settle until it ends.
         """
         session = self.get_current_session()
         if session is None:
-            return {}
+            return []
+        # Ranked on id because played_at only resolves to the second.
         rows = self.db.query(
-            f"SELECT si.name AS performer, COUNT(*) AS turns FROM plays p "
+            f"SELECT si.name AS performer FROM plays p "
             f"JOIN singers si ON si.id = p.singer_id "
-            f"WHERE p.session_id = ? AND {_SUNG} GROUP BY p.singer_id",
+            f"WHERE p.session_id = ? AND {_SUNG} GROUP BY p.singer_id ORDER BY MAX(p.id) DESC",
             (session["id"],),
         )
-        # Folding again in Python can merge two of SQLite's ASCII-only groups.
-        turns: dict[str, int] = {}
-        for row in rows:
-            turns[row["performer"].lower()] = turns.get(row["performer"].lower(), 0) + row["turns"]
-        return turns
+        # Folding again in Python can merge two of SQLite's ASCII-only groups;
+        # newest first, so that the singer keeps the later of the two places.
+        newest_first = dict.fromkeys(row["performer"].lower() for row in rows)
+        return list(reversed(newest_first))
 
     def get_top_songs(self, limit: int = 20, session_uuid: str | None = None) -> list[dict]:
         """Return the most-played songs, counting each one across its renames.

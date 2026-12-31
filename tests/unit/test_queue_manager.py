@@ -9,6 +9,7 @@ import pytest
 from pikaraoke.lib.events import EventSystem
 from pikaraoke.lib.preference_manager import PreferenceManager
 from pikaraoke.lib.queue_manager import QueueManager
+from tests.conftest import QUEUE_ANNOUNCEMENTS, record_events
 
 
 def extract_title(path: str, *args) -> str:
@@ -141,46 +142,424 @@ class TestQueueManagerEnqueue:
         assert len(captured) == 1
 
 
-class TestQueueManagerFairQueue:
-    """Test fair queue algorithm."""
+class Stage:
+    """A smart queue with a stage in front of it, driven the way a night runs.
 
-    def test_fair_queue_interleaves_users(self, preferences, events):
-        """Fair queue should interleave songs from different users."""
+    Songs are named "A1", "A2" and so on, for the singer and their nth song.
+    """
+
+    def __init__(self, preferences, events):
+        # This session's singers, whoever sang longest ago first.
+        self.sung: list[str] = []
+        self.on_screen: str | None = None
+        self._songs_added: dict[str, int] = {}
+        self._preferences = preferences
+        preferences.set("enable_fair_queue", True)
+        self.qm = QueueManager(
+            preferences=preferences,
+            events=events,
+            get_now_playing_user=lambda: self.on_screen,
+            filename_from_path=extract_title,
+            get_singing_order=lambda: [singer.lower() for singer in self.sung],
+        )
+
+    def add(self, singers: str, **kwargs) -> None:
+        """Queue one song for each of the space-separated singers, in turn."""
+        for singer in singers.split():
+            number = self._songs_added.get(singer, 0) + 1
+            self._songs_added[singer] = number
+            self.qm.enqueue(f"/songs/{singer}{number}---abc.mp4", singer, **kwargs)
+
+    def add_unbalanced(self, singers: str) -> None:
+        """Queue songs with the setting off, as they stand before it is turned on."""
+        self._preferences.set("enable_fair_queue", False)
+        self.add(singers)
+        self._preferences.set("enable_fair_queue", True)
+
+    def delete(self, title: str) -> None:
+        self.qm.queue_edit(f"/songs/{title}---abc.mp4", "delete")
+
+    def move(self, title: str, *actions: str) -> None:
+        """Move a song by hand with the queue page's menu actions, in turn."""
+        song = f"/songs/{title}---abc.mp4"
+        menu = {"top": self.qm.move_to_top, "bottom": self.qm.move_to_bottom}
+        for action in actions:
+            if action in menu:
+                menu[action](song)
+            else:
+                self.qm.queue_edit(song, action)
+
+    def unpin(self, title: str) -> bool:
+        return self.qm.queue_edit(f"/songs/{title}---abc.mp4", "unpin")
+
+    def play_next(self) -> str:
+        """Finish the song on screen and start the next, returning its singer."""
+        if self.on_screen:
+            self.sung = [s for s in self.sung if s != self.on_screen] + [self.on_screen]
+        self.on_screen = self.qm.pop_next()["user"]
+        return self.on_screen
+
+    @property
+    def singers(self) -> str:
+        return " ".join(item["user"] for item in self.qm.queue)
+
+    @property
+    def titles(self) -> str:
+        return " ".join(item["title"] for item in self.qm.queue)
+
+    @property
+    def pins(self) -> str:
+        """The titles in order, each pinned one marked with an asterisk."""
+        return " ".join(item["title"] + "*" * item["pinned"] for item in self.qm.queue)
+
+
+@pytest.fixture
+def stage(preferences, events):
+    return Stage(preferences, events)
+
+
+class TestSmartQueue:
+    """Adding a song puts the whole queue in order, so singers take turns."""
+
+    def test_a_newcomer_joining_a_lopsided_queue_balances_all_of_it(self, stage):
+        stage.add_unbalanced("A A A A B B")
+        stage.add("C")
+        assert stage.singers == "A B C A B A A"
+
+    def test_random_songs_wait_until_no_singer_is_waiting(self, stage):
+        stage.add("Randomizer Randomizer Randomizer")
+        stage.add("A B")
+        assert stage.titles == "Randomizer1 A1 B1 Randomizer2 Randomizer3"
+
+    def test_newcomers_alternate_with_waiting_regulars(self, stage):
+        stage.sung = ["B", "C", "A"]
+        stage.add("B C A")
+        stage.add("D E F G")
+        assert stage.singers == "B D C E A F G"
+
+    def test_a_random_song_waits_behind_a_singers_every_song(self, stage):
+        stage.add("Randomizer Randomizer A A Pikaraoke")
+        assert stage.titles == "Randomizer1 A1 A2 Randomizer2 Pikaraoke1"
+
+    @pytest.mark.parametrize("before", ["A", "A A A B", "Randomizer A B"])
+    def test_the_song_up_next_never_moves(self, stage, before):
+        stage.sung = ["C", "A"]
+        stage.add_unbalanced(before)
+        up_next = stage.qm.queue[0]
+        stage.add("C D B")
+        assert stage.qm.queue[0] is up_next
+
+    def test_whoever_sang_longest_ago_goes_first(self, stage):
+        stage.sung = ["C", "B", "A"]
+        stage.add("Randomizer A B C")
+        assert stage.singers == "Randomizer C B A"
+
+    def test_the_singer_on_screen_has_had_their_turn(self, stage):
+        """Whether or not they had sung before, and whatever the casing."""
+        stage.sung = ["Alice", "Bob"]
+        stage.on_screen = "ALICE"
+        stage.add("Randomizer alice Bob Carol")
+        assert stage.singers == "Randomizer Carol Bob alice"
+
+    def test_a_first_timer_on_screen_is_no_longer_a_newcomer(self, stage):
+        stage.on_screen = "A"
+        stage.add("Randomizer A B C")
+        assert stage.singers == "Randomizer B A C"
+
+    def test_a_filler_song_on_screen_is_nobodys_turn(self, stage):
+        stage.sung = ["Randomizer", "A"]
+        stage.on_screen = "Randomizer"
+        stage.add("Randomizer A B")
+        assert stage.singers == "Randomizer B A"
+
+    def test_casing_does_not_split_a_singer_in_two(self, stage):
+        stage.add("Mike mike MIKE Ana")
+        assert stage.singers == "Mike Ana mike MIKE"
+
+    def test_a_singer_skipped_before_it_counted_is_still_a_newcomer(self, stage):
+        stage.sung = ["A", "B"]
+        stage.add("C")
+        stage.qm.pop_next()  # Skipped: neither on screen nor in history.
+        stage.add("Randomizer A B C")
+        assert stage.singers == "Randomizer C A B"
+
+    def test_a_latecomer_adding_one_song_at_a_time_gets_no_extra_turns(self, stage):
+        """Everyone queues another song as theirs starts, C having arrived last."""
+        stage.sung = ["B", "A"]
+        stage.add("B A C")
+        played = []
+        for _ in range(8):
+            singer = stage.play_next()
+            played.append(singer)
+            stage.add(singer)
+        assert " ".join(played) == "B C A B C A B C"
+
+    def test_a_latecomer_cannot_sing_twice_running_past_a_backlog(self, stage):
+        """The case that used to play C C C B."""
+        stage.sung = ["A", "B"]
+        stage.add("A B A B A B C")
+        played = []
+        for _ in range(6):
+            singer = stage.play_next()
+            played.append(singer)
+            if singer == "C":
+                stage.add("C")
+        assert " ".join(played) == "A C B A C B"
+
+    def test_a_singers_songs_keep_their_order_and_keys(self, stage):
+        stage.add("A", semitones=1)
+        stage.add("A", semitones=2)
+        stage.add("A", semitones=-3)
+        stage.add("B", semitones=4)
+        assert [(item["title"], item["semitones"]) for item in stage.qm.queue] == [
+            ("A1", 1),
+            ("B1", 4),
+            ("A2", 2),
+            ("A3", -3),
+        ]
+
+    def test_rebalancing_again_changes_nothing(self, stage):
+        stage.sung = ["B", "C", "A"]
+        stage.on_screen = "C"
+        stage.add_unbalanced("Randomizer A A B D D C E B Pikaraoke F D A")
+        stage.qm.rebalance()
+        balanced = stage.titles
+        stage.qm.rebalance()
+        assert stage.titles == balanced
+
+    def test_adding_to_the_front_does_not_rebalance(self, stage):
+        """How the song on screen is restarted."""
+        stage.add_unbalanced("A A B")
+        stage.add("C", add_to_front=True)
+        assert stage.singers == "C A A B"
+
+    def test_restarting_a_song_does_not_cost_the_next_singer_their_place(self, stage):
+        """H is up next, though B and C have waited longer."""
+        stage.sung = ["B", "C", "H", "A"]
+        stage.add("H B C")
+        stage.add("A", add_to_front=True)
+        stage.add("D")
+        assert stage.titles == "A1 H1 D1 B1 C1"
+
+    def test_a_batch_of_random_songs_stays_behind_the_singers(self, preferences, events):
         preferences.set("enable_fair_queue", True)
         qm = QueueManager(
             preferences=preferences,
             events=events,
-            get_now_playing_user=lambda: None,
             filename_from_path=extract_title,
-            get_available_songs=lambda: [],
+            get_available_songs=lambda: ["/songs/r1---abc.mp4", "/songs/r2---def.mp4"],
         )
+        qm.enqueue("/songs/a1---abc.mp4", "A")
+        qm.queue_add_random(2)
+        qm.enqueue("/songs/a2---def.mp4", "A")
+        assert [item["user"] for item in qm.queue] == ["A", "A", "Randomizer", "Randomizer"]
 
-        qm.enqueue("/songs/a1---aaa.mp4", "UserA")
-        qm.enqueue("/songs/a2---bbb.mp4", "UserA")
-        qm.enqueue("/songs/b1---ccc.mp4", "UserB")
+    def test_a_singer_who_loses_a_song_keeps_their_turn(self, stage):
+        stage.add("A B C A B C")
+        stage.delete("B1")
+        assert stage.titles == "A1 C1 B2 A2 C2"
 
-        users = [item["user"] for item in qm.queue]
-        assert users == ["UserA", "UserB", "UserA"]
+    def test_deleting_the_first_song_locks_the_one_behind_it(self, stage):
+        """Even when somebody else has waited longer."""
+        stage.sung = ["B", "A"]
+        stage.add_unbalanced("C A A B")
+        stage.delete("C1")
+        assert stage.titles == "A1 B1 A2"
 
-    def test_fair_queue_handles_multiple_users(self, preferences, events):
-        """Fair queue should work with multiple users adding multiple songs."""
+    def test_taking_the_next_song_does_not_rebalance(self, stage):
+        stage.add_unbalanced("A A A B")
+        stage.play_next()
+        assert stage.titles == "A2 A3 B1"
+
+    def test_deleting_a_song_notifies_nobody(self, stage, events):
+        stage.add("A B C A B C")
+        notifications = []
+        events.on("notification", lambda *args: notifications.append(args))
+        stage.delete("B1")
+        assert notifications == []
+
+    def test_with_the_setting_off_songs_are_added_to_the_end(self, stage):
+        stage.sung = ["A"]
+        stage.add_unbalanced("Randomizer A A B")
+        assert stage.titles == "Randomizer1 A1 A2 B1"
+
+    def test_with_the_setting_off_a_delete_keeps_the_order(self, stage, preferences):
+        stage.add_unbalanced("A A A B")
+        preferences.set("enable_fair_queue", False)
+        stage.delete("A1")
+        assert stage.titles == "A2 A3 B1"
+
+    def test_turning_the_setting_on_balances_the_queue_and_announces_it(
+        self, stage, preferences, events
+    ):
+        """Announced after the reorder, so that open queue pages fetch the new order."""
+        stage.add_unbalanced("A A A A B B")
+        seen = record_events(events, *QUEUE_ANNOUNCEMENTS, snapshot=lambda: stage.singers)
+
         preferences.set("enable_fair_queue", True)
-        qm = QueueManager(
-            preferences=preferences,
-            events=events,
-            get_now_playing_user=lambda: None,
-            filename_from_path=extract_title,
-            get_available_songs=lambda: [],
-        )
+        stage.qm.smart_queue_setting_changed()
 
-        qm.enqueue("/songs/a1---aaa.mp4", "UserA")
-        qm.enqueue("/songs/b1---bbb.mp4", "UserB")
-        qm.enqueue("/songs/c1---ccc.mp4", "UserC")
-        qm.enqueue("/songs/a2---ddd.mp4", "UserA")
-        qm.enqueue("/songs/b2---eee.mp4", "UserB")
+        assert seen == [
+            ("queue_update", "A B A B A A"),
+            ("now_playing_update", "A B A B A A"),
+        ]
 
-        users = [item["user"] for item in qm.queue]
-        assert users == ["UserA", "UserB", "UserC", "UserA", "UserB"]
+    def test_turning_the_setting_off_keeps_the_order(self, stage, preferences):
+        stage.add_unbalanced("A A A B")
+        preferences.set("enable_fair_queue", False)
+        stage.qm.smart_queue_setting_changed()
+        assert stage.titles == "A1 A2 A3 B1"
+
+
+class TestPinnedSongs:
+    """A song the host moves stays where the host put it."""
+
+    def test_a_queued_song_starts_out_unpinned(self, stage):
+        stage.add("A B")
+        stage.add("C", add_to_front=True)
+        assert [item["pinned"] for item in stage.qm.queue] == [False, False, False]
+
+    @pytest.mark.parametrize(
+        "action, expected",
+        [
+            ("up", "A1 C1* B1 D1"),
+            ("down", "A1 B1 D1 C1*"),
+            ("top", "C1* A1 B1 D1"),
+            ("bottom", "A1 B1 D1 C1*"),
+        ],
+    )
+    def test_moving_a_song_pins_it(self, stage, action, expected):
+        stage.add("A B C D")
+        stage.move("C1", action)
+        assert stage.pins == expected
+
+    def test_dragging_a_song_pins_it(self, stage):
+        stage.add("A B C D")
+        assert stage.qm.reorder(3, 1)
+        assert stage.pins == "A1 D1* B1 C1"
+
+    def test_a_move_that_changes_nothing_does_not_pin(self, stage):
+        stage.add("A B C")
+        stage.move("A1", "up", "top")
+        stage.move("C1", "down", "bottom")
+        stage.qm.reorder(1, 1)
+        assert stage.pins == "A1 B1 C1"
+
+    def test_with_the_setting_off_a_move_does_not_pin(self, stage, preferences):
+        stage.add("A B C")
+        preferences.set("enable_fair_queue", False)
+        stage.move("C1", "up")
+        assert stage.pins == "A1 C1 B1"
+
+    def test_a_move_leaves_the_other_songs_alone(self, stage):
+        """Even those the next rebalance is going to reorder."""
+        stage.add_unbalanced("A A A B")
+        stage.move("A3", "up")
+        assert stage.pins == "A1 A3* A2 B1"
+
+    def test_a_pinned_song_keeps_its_place_when_songs_are_added(self, stage):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        stage.add("C")
+        assert stage.pins == "A1 A2* B1 C1 B2"
+
+    def test_a_newcomer_goes_around_a_pinned_song(self, stage):
+        stage.add("A B C A B C")
+        stage.move("C1", "up", "down")
+        stage.add("D")
+        assert stage.pins == "A1 B1 C1* D1 A2 B2 C2"
+
+    def test_a_pinned_song_is_its_singers_turn(self, stage):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        stage.add("A")
+        assert stage.pins == "A1 A2* B1 B2 A3"
+
+    def test_a_pinned_song_advances_as_songs_ahead_of_it_play(self, stage):
+        stage.add("A B C A B C")
+        stage.move("C2", "up", "up")
+        stage.play_next()
+        stage.add("D")
+        assert stage.pins == "B1 A2 C2* D1 B2 C1"
+
+    def test_a_pinned_song_advances_as_songs_ahead_of_it_are_deleted(self, stage):
+        stage.add("A B C A B C")
+        stage.move("C2", "up", "up")
+        stage.delete("B1")
+        assert stage.pins == "A1 C1 C2* B2 A2"
+
+    def test_songs_added_later_can_land_behind_one_moved_to_the_bottom(self, stage):
+        stage.add("A B A B")
+        stage.move("A2", "bottom")
+        stage.add("C D")
+        assert stage.pins == "A1 B1 C1 A2* D1 B2"
+
+    def test_moving_a_song_past_a_pinned_one_shifts_it_by_one(self, stage):
+        """It is then pinned where it ended up."""
+        stage.add("A B C D")
+        stage.move("D1", "up")
+        stage.move("C1", "up")
+        stage.move("B1", "down", "down")
+        assert stage.pins == "A1 C1* D1* B1*"
+        stage.add("A E")
+        assert stage.pins == "A1 C1* D1* B1* E1 A2"
+
+    def test_a_pinned_random_song_plays_ahead_of_waiting_singers(self, stage):
+        stage.add("A B Randomizer")
+        stage.move("Randomizer1", "up")
+        stage.add("C")
+        assert stage.pins == "A1 Randomizer1* B1 C1"
+
+    def test_rebalancing_again_with_pins_changes_nothing(self, stage):
+        stage.sung = ["B", "C", "A"]
+        stage.on_screen = "C"
+        stage.add_unbalanced("Randomizer A A B D D C E B Pikaraoke F D A")
+        stage.move("D2", "up", "up")
+        stage.move("Pikaraoke1", "up")
+        stage.move("A2", "bottom")
+        stage.qm.rebalance()
+        balanced = stage.pins
+        assert balanced.count("*") == 3
+        stage.qm.rebalance()
+        assert stage.pins == balanced
+
+    def test_unpinning_a_song_rebalances_the_queue_and_announces_it(self, stage, events):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        seen = record_events(events, *QUEUE_ANNOUNCEMENTS, snapshot=lambda: stage.pins)
+
+        assert stage.unpin("A2")
+
+        assert seen == [
+            ("queue_update", "A1 B1 A2 B2"),
+            ("now_playing_update", "A1 B1 A2 B2"),
+        ]
+
+    def test_unpinning_one_song_leaves_the_other_pins(self, stage):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        stage.move("B1", "bottom")
+        stage.unpin("A2")
+        assert stage.pins == "A1 B2 A2 B1*"
+
+    def test_a_song_that_is_not_queued_cannot_be_unpinned(self, stage):
+        stage.add("A")
+        assert not stage.unpin("B1")
+
+    def test_turning_the_setting_off_clears_the_pins_and_keeps_the_order(self, stage, preferences):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        preferences.set("enable_fair_queue", False)
+        stage.qm.smart_queue_setting_changed()
+        assert stage.pins == "A1 A2 B1 B2"
+
+    def test_turning_the_setting_back_on_does_not_bring_pins_back(self, stage, preferences):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        for value in (False, True):
+            preferences.set("enable_fair_queue", value)
+            stage.qm.smart_queue_setting_changed()
+        assert stage.pins == "A1 B1 A2 B2"
 
 
 class TestQueueManagerEdit:
@@ -597,6 +976,7 @@ class TestQueueManagerUpdateSongPath:
             "file": "/songs/new---abc.mp4",
             "title": "new",
             "semitones": 2,
+            "pinned": False,
         }
 
     def test_a_song_that_is_not_queued_changes_nothing(self, queue_manager):

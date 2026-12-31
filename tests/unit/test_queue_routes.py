@@ -5,6 +5,7 @@ import pytest
 from flask import Flask
 from flask_babel import Babel
 
+from pikaraoke.lib.auth import install_auth_gate
 from pikaraoke.lib.events import EventSystem
 from pikaraoke.lib.preference_manager import PreferenceManager
 from pikaraoke.lib.queue_manager import QueueManager
@@ -307,17 +308,10 @@ class TestQueueApiContract:
     """
 
     @patch("pikaraoke.routes.queue_api.get_karaoke_instance")
-    def test_get_queue_returns_required_fields(self, mock_get_instance, client):
+    def test_get_queue_returns_required_fields(self, mock_get_instance, client, queue_env):
         """GET /get_queue must return all fields the frontend expects."""
-        mock_karaoke = MagicMock()
-        mock_karaoke.queue_manager.queue = [
-            {
-                "user": "TestUser",
-                "file": "/songs/Artist - Song---abc123.mp4",
-                "title": "Artist - Song",
-                "semitones": 0,
-            }
-        ]
+        qm, mock_karaoke, _queue_updates, _now_playing_updates = queue_env
+        qm.enqueue("/songs/Artist - Song---abc123.mp4", "TestUser")
         mock_get_instance.return_value = mock_karaoke
 
         response = client.get("/api/get_queue")
@@ -332,6 +326,7 @@ class TestQueueApiContract:
         assert "file" in item
         assert "title" in item
         assert "semitones" in item
+        assert item["pinned"] is False
 
     @patch("pikaraoke.routes.queue_api.get_karaoke_instance")
     def test_get_queue_empty_returns_empty_array(self, mock_get_instance, client):
@@ -349,7 +344,13 @@ class TestQueueApiContract:
 
 def _make_queue_item(n: int) -> dict:
     """Create a queue item dict for testing."""
-    return {"file": f"/songs/song{n}.mp4", "title": f"Song {n}", "user": f"User{n}", "semitones": 0}
+    return {
+        "file": f"/songs/song{n}.mp4",
+        "title": f"Song {n}",
+        "user": f"User{n}",
+        "semitones": 0,
+        "pinned": False,
+    }
 
 
 @pytest.fixture
@@ -374,6 +375,7 @@ def queue_env(tmp_path):
     events.on("now_playing_update", lambda: now_playing_updates.append(True))
 
     mock_karaoke = MagicMock()
+    mock_karaoke.preferences = preferences
     mock_karaoke.queue_manager = qm
     mock_karaoke.song_manager.display_name_from_path.return_value = "song"
     mock_karaoke.singer_manager.get_saved_key.return_value = 0
@@ -383,6 +385,51 @@ def queue_env(tmp_path):
     mock_karaoke.require_singer_password = False
 
     return qm, mock_karaoke, queue_updates, now_playing_updates
+
+
+class TestUnpinRoute:
+    """The host hands a song back to the smart queue; the room only sees the pin."""
+
+    @pytest.fixture
+    def smart_queue(self, queue_env):
+        """A2 pinned second, where the smart queue would put B1."""
+        qm, mock_karaoke, _queue_updates, _now_playing_updates = queue_env
+        mock_karaoke.preferences.set("enable_fair_queue", True)
+        for song, singer in [("A1", "A"), ("B1", "B"), ("A2", "A"), ("B2", "B")]:
+            qm.enqueue(song, singer)
+        qm.queue_edit("A2", "up")
+        with patch("pikaraoke.routes.queue_api.get_karaoke_instance", return_value=mock_karaoke):
+            yield qm
+
+    @staticmethod
+    def _client(admin: bool):
+        app = Flask(__name__)
+        app.secret_key = "test"
+        app.config["ADMIN_AUTH"] = StubAdminAuth(admin)
+        Babel(app)
+        app.register_blueprint(queue_api_bp)
+        install_auth_gate(app)
+        return app.test_client()
+
+    @staticmethod
+    def _pins(client) -> list[tuple[str, bool]]:
+        return [(item["file"], item["pinned"]) for item in client.get("/api/get_queue").get_json()]
+
+    def test_the_host_unpins_a_song_and_the_queue_rebalances(self, smart_queue):
+        host = self._client(admin=True)
+
+        response = host.post("/api/queue/edit?action=unpin&song=A2")
+
+        assert response.get_json() == {"success": True}
+        assert self._pins(host) == [("A1", False), ("B1", False), ("A2", False), ("B2", False)]
+
+    def test_a_guest_sees_the_pin_but_cannot_clear_it(self, smart_queue):
+        guest = self._client(admin=False)
+
+        response = guest.post("/api/queue/edit?action=unpin&song=A2")
+
+        assert response.status_code == 403
+        assert self._pins(guest) == [("A1", False), ("A2", True), ("B1", False), ("B2", False)]
 
 
 class TestQueueEditSocketUpdates:
@@ -493,6 +540,51 @@ class TestQueueEditSocketUpdates:
         assert qm.queue[3]["file"] == "/songs/song2.mp4"
         assert len(queue_updates) == 1, "queue_update event should be emitted once"
         assert len(now_playing_updates) == 1, "now_playing_update event should be emitted once"
+
+    @patch("pikaraoke.routes.queue_api.get_karaoke_instance")
+    def test_a_drag_moves_the_song_it_names_after_the_queue_changed(
+        self, mock_get_instance, client_with_session, queue_env
+    ):
+        """A song added since the page rendered leaves the old index naming another."""
+        qm, mock_karaoke, _queue_updates, _now_playing_updates = queue_env
+        mock_karaoke.preferences.set("enable_fair_queue", True)
+        # A percent sign in the name, which a second decode would mangle.
+        dragged = "/songs/100%25 Señorita & más---abcdefghijk.mp4"
+        qm.queue = [_make_queue_item(n) for n in range(1, 5)]
+        qm.queue.insert(3, _make_queue_item(5) | {"file": dragged})
+        mock_get_instance.return_value = mock_karaoke
+
+        response = client_with_session.post(
+            "/api/queue/reorder", data={"old_index": "2", "new_index": "1", "song": dragged}
+        )
+
+        assert response.get_json() == {"success": True}
+        assert [item["file"] for item in qm.queue] == [
+            "/songs/song1.mp4",
+            dragged,
+            "/songs/song2.mp4",
+            "/songs/song3.mp4",
+            "/songs/song4.mp4",
+        ]
+        assert [item["file"] for item in qm.queue if item["pinned"]] == [dragged]
+
+    @pytest.mark.parametrize("song", ["/songs/played.mp4", ""])
+    @patch("pikaraoke.routes.queue_api.get_karaoke_instance")
+    def test_dragging_a_song_no_longer_queued_moves_nothing(
+        self, mock_get_instance, client_with_session, queue_env, song
+    ):
+        qm, mock_karaoke, queue_updates, _now_playing_updates = queue_env
+        mock_karaoke.preferences.set("enable_fair_queue", True)
+        qm.queue = [_make_queue_item(n) for n in range(1, 4)]
+        mock_get_instance.return_value = mock_karaoke
+
+        response = client_with_session.post(
+            "/api/queue/reorder", data={"old_index": "2", "new_index": "0", "song": song}
+        )
+
+        assert response.get_json() == {"success": False}
+        assert qm.queue == [_make_queue_item(n) for n in range(1, 4)]
+        assert queue_updates == []
 
     @patch("pikaraoke.routes.queue_api.get_karaoke_instance")
     def test_queue_pitch_sets_song_key(self, mock_get_instance, client_with_session, queue_env):

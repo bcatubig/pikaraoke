@@ -425,7 +425,7 @@ def parse_pikaraoke_args() -> argparse.Namespace:
     queue.add_argument(
         "--enable-fair-queue",
         action="store_true",
-        help="Order the queue round-robin, so that singers take turns rather than the queue running first-come-first-served. Singers are ranked by the turns they have already had tonight.",
+        help="Turn on the smart queue: reorder the queue as it changes, so that singers take turns rather than the queue running first-come-first-served. Whoever has waited longest since they last sang goes first.",
         required=False,
     )
     queue.add_argument(

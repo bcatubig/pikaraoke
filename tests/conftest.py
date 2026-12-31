@@ -63,6 +63,18 @@ class StubAdminAuth:
         return "not-the-session-cookie"
 
 
+def record_events(events: EventSystem, *names: str, snapshot=lambda: None) -> list[tuple]:
+    """Collect each named event as it goes out, beside what `snapshot` reads then."""
+    seen: list[tuple] = []
+    for name in names:
+        events.on(name, lambda *_, name=name: seen.append((name, snapshot())))
+    return seen
+
+
+# What a change to the queue may announce: the updates, and the pop-ups it must not.
+QUEUE_ANNOUNCEMENTS = ("queue_update", "now_playing_update", "notification")
+
+
 def make_route_app(blueprint, linked_endpoints, admin: bool = True):
     """A Flask app with just enough wiring to render one blueprint's templates.
 
@@ -238,11 +250,11 @@ class MockSoundManager:
 class MockPlayHistory:
     """Minimal mock of PlayHistoryManager, which needs a database in the real thing."""
 
-    def __init__(self, session=None, turns_taken=None):
+    def __init__(self, session=None):
         self.session = session
-        # {lower-case name: songs sung tonight}, for staging a session already
-        # under way.
-        self.turns_taken = turns_taken or {}
+        # Lower-case names, whoever sang longest ago first, for staging a session
+        # already under way.
+        self.singing_order: list[str] = []
         # The performer of the play on screen, which a rename has to move.
         self._current_performer = None
         # The singer id passed to the last clear_singer_plays, for delete tests.
@@ -260,8 +272,11 @@ class MockPlayHistory:
     def get_current_session(self) -> dict | None:
         return self.session
 
-    def get_turns_taken(self) -> dict[str, int]:
-        return self.turns_taken
+    def get_singing_order(self) -> list[str]:
+        return self.singing_order
+
+    def get_open_performer(self) -> str | None:
+        return self._current_performer
 
     def get_current_session_name(self) -> str | None:
         return self.session["name"] if self.session else None
@@ -328,7 +343,8 @@ class MockKaraoke:
             get_now_playing_user=lambda: self.playback_controller.now_playing_user,
             filename_from_path=SongManager.filename_from_path,
             get_available_songs=lambda: self.song_manager.songs,
-            get_turns_taken=lambda: self.play_history.get_turns_taken(),
+            get_singing_order=lambda: self.play_history.get_singing_order(),
+            get_open_performer=lambda: self.play_history.get_open_performer(),
         )
 
     @property
@@ -367,6 +383,7 @@ class MockKaraoke:
     skip = Karaoke.skip
     restart = Karaoke.restart
     stop = Karaoke.stop
+    run = Karaoke.run
 
 
 class MockSongList:

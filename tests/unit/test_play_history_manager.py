@@ -424,10 +424,10 @@ class TestCompleted:
         assert history.get_plays(include_skipped=True)[0]["completed"] == 1
 
     def test_a_sung_near_end_skip_takes_a_turn(self, history, events, song_id):
-        """So the fair queue stops re-serving a singer who skipped the outro."""
+        """So the smart queue stops re-serving a singer who skipped the outro."""
         history.record_play(song_id, None, "Alice", "A Song")
         events.emit("song_ended", "skip", True)
-        assert history.get_turns_taken() == {"alice": 1}
+        assert history.get_singing_order() == ["alice"]
 
     def test_song_ended_with_nothing_tracked_is_noop(self, history, events):
         events.emit("song_ended", "complete")
@@ -688,47 +688,70 @@ class TestGetSingers:
         assert [s["performer"] for s in history.get_singers(first, limit=5)] == ["Alice"]
 
 
-class TestGetTurnsTaken:
+class TestGetSingingOrder:
     def test_empty_when_nothing_played(self, history):
-        assert history.get_turns_taken() == {}
+        assert history.get_singing_order() == []
 
-    def test_counts_songs_sung_through(self, history, sing, song_id):
-        sing(song_id, None, "Alice", "A Song")
+    def test_orders_by_each_singers_latest_song_oldest_first(self, history, sing, song_id):
+        for singer in ("Alice", "Bob", "Carol", "Alice"):
+            sing(song_id, None, singer, "A Song")
+
+        assert history.get_singing_order() == ["bob", "carol", "alice"]
+
+    def test_a_skipped_song_does_not_move_its_singer(self, history, events, sing, song_id):
         sing(song_id, None, "Alice", "A Song")
         sing(song_id, None, "Bob", "A Song")
+        for singer in ("Alice", "Carol"):
+            history.record_play(song_id, None, singer, "A Song")
+            events.emit("song_ended", "skip")
 
-        assert history.get_turns_taken() == {"alice": 2, "bob": 1}
-
-    def test_excludes_skipped_songs(self, history, events, sing, song_id):
-        sing(song_id, None, "Alice", "A Song")
-        history.record_play(song_id, None, "Alice", "A Song")
-        events.emit("song_ended", "skip")
-
-        assert history.get_turns_taken() == {"alice": 1}
+        assert history.get_singing_order() == ["alice", "bob"]
 
     def test_excludes_the_song_still_playing(self, history, song_id):
         history.record_play(song_id, None, "Alice", "A Song")
 
-        assert history.get_turns_taken() == {}
+        assert history.get_singing_order() == []
 
     def test_folds_casing_variants_into_one_singer(self, history, sing, song_id):
-        sing(song_id, None, "Mike", "A Song")
-        sing(song_id, None, "mike", "A Song")
+        """Accented letters included, which SQLite alone does not fold."""
+        for singer in ("Élise", "Bob", "élise"):
+            sing(song_id, None, singer, "A Song")
 
-        assert history.get_turns_taken() == {"mike": 2}
+        assert history.get_singing_order() == ["bob", "élise"]
 
     def test_scoped_to_the_active_session(self, history, sing, song_id):
         sing(song_id, None, "Alice", "A Song")
         history.start_session("Tonight")
         sing(song_id, None, "Bob", "A Song")
 
-        assert history.get_turns_taken() == {"bob": 1}
+        assert history.get_singing_order() == ["bob"]
 
     def test_empty_when_no_session_is_open(self, history, sing, song_id):
         sing(song_id, None, "Alice", "A Song")
         history.end_session()
 
-        assert history.get_turns_taken() == {}
+        assert history.get_singing_order() == []
+
+
+class TestGetOpenPerformer:
+    """Who the smart queue counts as on stage once the screen has been cleared."""
+
+    def test_names_the_singer_until_their_song_ends(self, history, events, song_id):
+        assert history.get_open_performer() is None
+
+        history.record_play(song_id, None, "Alice", "A Song")
+        assert history.get_open_performer() == "Alice"
+
+        events.emit("song_ended", "complete")
+        assert history.get_open_performer() is None
+
+    def test_a_song_waiting_to_restart_names_nobody(self, history, events, song_id):
+        history.record_play(song_id, None, "Alice", "A Song")
+        events.emit("song_ended", "transpose")
+        assert history.get_open_performer() is None
+
+        history.record_play(song_id, None, "Alice", "A Song")
+        assert history.get_open_performer() == "Alice"
 
 
 class TestGetTopSongs:
