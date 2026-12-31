@@ -542,6 +542,51 @@ class TestQueueEditSocketUpdates:
         assert len(now_playing_updates) == 1, "now_playing_update event should be emitted once"
 
     @patch("pikaraoke.routes.queue_api.get_karaoke_instance")
+    def test_a_drag_moves_the_song_it_names_after_the_queue_changed(
+        self, mock_get_instance, client_with_session, queue_env
+    ):
+        """A song added since the page rendered leaves the old index naming another."""
+        qm, mock_karaoke, _queue_updates, _now_playing_updates = queue_env
+        mock_karaoke.preferences.set("enable_fair_queue", True)
+        # A percent sign in the name, which a second decode would mangle.
+        dragged = "/songs/100%25 Señorita & más---abcdefghijk.mp4"
+        qm.queue = [_make_queue_item(n) for n in range(1, 5)]
+        qm.queue.insert(3, _make_queue_item(5) | {"file": dragged})
+        mock_get_instance.return_value = mock_karaoke
+
+        response = client_with_session.post(
+            "/api/queue/reorder", data={"old_index": "2", "new_index": "1", "song": dragged}
+        )
+
+        assert response.get_json() == {"success": True}
+        assert [item["file"] for item in qm.queue] == [
+            "/songs/song1.mp4",
+            dragged,
+            "/songs/song2.mp4",
+            "/songs/song3.mp4",
+            "/songs/song4.mp4",
+        ]
+        assert [item["file"] for item in qm.queue if item["pinned"]] == [dragged]
+
+    @pytest.mark.parametrize("song", ["/songs/played.mp4", ""])
+    @patch("pikaraoke.routes.queue_api.get_karaoke_instance")
+    def test_dragging_a_song_no_longer_queued_moves_nothing(
+        self, mock_get_instance, client_with_session, queue_env, song
+    ):
+        qm, mock_karaoke, queue_updates, _now_playing_updates = queue_env
+        mock_karaoke.preferences.set("enable_fair_queue", True)
+        qm.queue = [_make_queue_item(n) for n in range(1, 4)]
+        mock_get_instance.return_value = mock_karaoke
+
+        response = client_with_session.post(
+            "/api/queue/reorder", data={"old_index": "2", "new_index": "0", "song": song}
+        )
+
+        assert response.get_json() == {"success": False}
+        assert qm.queue == [_make_queue_item(n) for n in range(1, 4)]
+        assert queue_updates == []
+
+    @patch("pikaraoke.routes.queue_api.get_karaoke_instance")
     def test_queue_pitch_sets_song_key(self, mock_get_instance, client_with_session, queue_env):
         """Pre-setting a queued song's key updates it and emits now_playing_update."""
         qm, mock_karaoke, _queue_updates, now_playing_updates = queue_env

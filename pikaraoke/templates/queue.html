@@ -114,20 +114,20 @@
              var newQueueIndex = evt.newIndex - offset;
 
              // Track file for highlight after refresh
-             var movedFile = $(evt.item).find('.queue-song-options-btn').data('file');
-             if (movedFile) {
-                 window.highlightAfterRefresh = decodeURIComponent(movedFile);
-             }
+             var movedFile = decodeURIComponent($(evt.item).find('.queue-song-options-btn').data('file'));
+             window.highlightAfterRefresh = movedFile;
 
              // Immediately update row numbers to reflect new positions
              $('#auto-refresh tbody tr:not(.disabled-sort)').each(function(i) {
                  $(this).find('td:first').text(i + 1);
              });
 
-             // Send queue indices to backend
+             // The file says which song moves: the queue may have changed since this
+             // page drew it, leaving the old index on another song.
              $.post("{{ url_for('queue_api.reorder') }}", {
                  old_index: oldQueueIndex,
-                 new_index: newQueueIndex
+                 new_index: newQueueIndex,
+                 song: movedFile
              }).done(function() {
                  // Force refresh to update data attributes
                  window.queuePageState.previousQueue = null;

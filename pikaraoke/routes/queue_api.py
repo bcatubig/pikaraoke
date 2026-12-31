@@ -28,6 +28,12 @@ class ReorderForm(Schema):
     new_index = fields.Integer(
         required=True, metadata={"description": "Target index to move the item to"}
     )
+    song = fields.String(
+        metadata={
+            "description": "Path to the song file to move. Decides over old_index, which "
+            "names another song if the queue has changed since the caller read it"
+        }
+    )
 
 
 class EnqueueForm(Schema):
@@ -110,7 +116,10 @@ def reorder(form):
     """Handle drag-and-drop reordering of the queue."""
     k = get_karaoke_instance()
     try:
-        success = k.queue_manager.reorder(form["old_index"], form["new_index"])
+        if "song" in form:
+            success = k.queue_manager.move_to_index(form["song"], form["new_index"])
+        else:
+            success = k.queue_manager.reorder(form["old_index"], form["new_index"])
         return jsonify({"success": success})
     except (ValueError, IndexError):
         pass

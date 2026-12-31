@@ -334,6 +334,14 @@ class QueueManager:
         self._events.emit("now_playing_update")
         return True
 
+    def move_to_index(self, song_path: str, new_index: int) -> bool:
+        """Move a song to an index. Returns False if not found or the index is invalid."""
+        index = self._find_song_index(song_path)
+        if index == -1:
+            logging.error("Song not found in queue: " + song_path)
+            return False
+        return self.reorder(index, new_index)
+
     def move_to_top(self, song_path: str) -> bool:
         """Move a song to the top of the queue (index 0). Returns False if not found or already at top."""
         index = self._find_song_index(song_path)
