@@ -547,9 +547,8 @@
       $('#now-playing-options-modal').removeClass('is-active');
   };
 
-  // Execute playback action and close modal
-  window.executePlaybackAction = function(action) {
-      $.post(window.pikaraokeConfig.basePath + '/api/' + action);
+  window.togglePause = function() {
+      $.post(window.pikaraokeConfig.basePath + '/api/pause');
       window.closeNowPlayingOptions();
   };
 
@@ -693,15 +692,15 @@
       <button class="delete" aria-label="close" onclick="closeNowPlayingOptions()"></button>
     </header>
     <section class="modal-card-body">
-        <a class="panel-block py-3" href="#" onclick="executePlaybackAction('restart'); return false;">
+        <a class="panel-block py-3" href="#" onclick="closeNowPlayingOptions(); confirmRestart(); return false;">
             <span class="icon mr-2"><i class="ph ph-skip-back"></i></span>
             {% trans %}Restart{% endtrans %}
         </a>
-        <a id="np-pause-btn" class="panel-block py-3" href="#" onclick="executePlaybackAction('pause'); return false;">
+        <a id="np-pause-btn" class="panel-block py-3" href="#" onclick="togglePause(); return false;">
             <span class="icon mr-2"><i class="ph ph-pause"></i></span>
             {% trans %}Pause{% endtrans %}
         </a>
-        <a class="panel-block py-3 has-text-danger" href="#" onclick="executePlaybackAction('skip'); return false;">
+        <a class="panel-block py-3 has-text-danger" href="#" onclick="closeNowPlayingOptions(); confirmSkip(); return false;">
             <span class="icon mr-2"><i class="ph ph-skip-forward"></i></span>
             {% trans %}Skip{% endtrans %}
         </a>
