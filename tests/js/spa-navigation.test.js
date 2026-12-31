@@ -1,9 +1,7 @@
-// Unit tests for the playback confirmations in spa-navigation.js.
-//
-// Skip and Restart cut into someone's performance, so they ask first. These
-// tests load the served script against the confirm dialog's markup and stub
-// only the network, so they see what the host sees: whether the dialog is
-// open, and whether a request went out.
+// Unit tests for the playback confirmations in spa-navigation.js. They load
+// the served script against the confirm dialog's markup and stub only the
+// network, so they see what the host sees: whether the dialog is open, and
+// whether a request went out.
 
 import { createRequire } from "node:module";
 import $ from "jquery";
