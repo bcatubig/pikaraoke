@@ -16,7 +16,7 @@
 				})
 				.catch((error) => {
 					$("#loading").hide();
-					alert(window.translations.errorLabel + ": " + error);
+					showNotification(window.translations.errorLabel + ": " + error, "is-danger");
 				});
 	}
 
@@ -39,7 +39,7 @@
 				})
 				.catch((error) => {
 					$("#loading").hide();
-					alert(window.translations.errorLabel + ": " + error);
+					showNotification(window.translations.errorLabel + ": " + error, "is-danger");
 				});
 	}
 
