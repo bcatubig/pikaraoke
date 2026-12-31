@@ -681,6 +681,21 @@ class TestSingerRenamedWhileTheirSongLoads:
 
         assert self._performers(karaoke) == ["Davey"]
 
+    def test_a_song_skipped_as_it_starts_does_not_stop_the_run_loop(self, karaoke):
+        """The skip clears the singer before the play is recorded."""
+        controller = karaoke.playback_controller
+        start = controller.play_file
+
+        def start_then_skip(*args):
+            result = start(*args)
+            controller.skip()
+            return result
+
+        with patch.object(controller, "play_file", side_effect=start_then_skip):
+            self._run(karaoke)
+
+        assert self._performers(karaoke) == ["Dvae"]
+
 
 class TestDeleteSinger:
     """The admin delete, erasing a singer and their plays in one act."""

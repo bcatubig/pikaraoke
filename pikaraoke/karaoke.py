@@ -1204,7 +1204,8 @@ class Karaoke:
                     # play_file() blocks only until the client connects, so this
                     # always lands before the song_ended that completes it.
                     if result.success:
-                        singer = self.playback_controller.now_playing_user
+                        # A skip can land first and clear the claim.
+                        singer = self.playback_controller.now_playing_user or song["user"]
                         song_id, youtube_id = self.db.get_song_identity(song["file"])
                         self.play_history.record_play(
                             song_id,
