@@ -136,6 +136,10 @@ class TestSmartQueueSetting:
     def _singers(k):
         return " ".join(item["user"] for item in k.queue_manager.queue)
 
+    @staticmethod
+    def _pinned(k):
+        return [item["file"] for item in k.queue_manager.queue if item["pinned"]]
+
     def test_turning_it_on_rebalances_the_queue(self, client, karaoke):
         client.post("/api/change_preferences", data={"pref": "enable_fair_queue", "val": "true"})
 
@@ -147,16 +151,28 @@ class TestSmartQueueSetting:
 
         assert self._singers(karaoke) == "A B A B A A"
 
+    def test_turning_it_off_clears_the_pins(self, client, karaoke):
+        client.post("/api/change_preferences", data={"pref": "enable_fair_queue", "val": "true"})
+        karaoke.queue_manager.move_to_bottom("B1")
+        assert self._pinned(karaoke) == ["B1"]
+        client.post("/api/change_preferences", data={"pref": "enable_fair_queue", "val": "false"})
+
+        assert self._pinned(karaoke) == []
+        assert self._singers(karaoke) == "A A B A A B"
+
     def test_changing_another_setting_leaves_a_hand_moved_song_alone(self, client, karaoke):
         client.post("/api/change_preferences", data={"pref": "enable_fair_queue", "val": "true"})
         karaoke.queue_manager.move_to_bottom("B1")
         client.post("/api/change_preferences", data={"pref": "volume", "val": "0.5"})
 
+        assert self._pinned(karaoke) == ["B1"]
         assert self._singers(karaoke) == "A A B A A B"
 
-    def test_resetting_every_preference_keeps_the_order(self, client, karaoke):
+    def test_resetting_every_preference_clears_the_pins_and_keeps_the_order(self, client, karaoke):
         client.post("/api/change_preferences", data={"pref": "enable_fair_queue", "val": "true"})
         karaoke.queue_manager.move_to_bottom("B1")
+        assert self._pinned(karaoke) == ["B1"]
         client.post("/api/clear_preferences")
 
+        assert self._pinned(karaoke) == []
         assert self._singers(karaoke) == "A A B A A B"

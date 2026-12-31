@@ -178,6 +178,19 @@ class Stage:
     def delete(self, title: str) -> None:
         self.qm.queue_edit(f"/songs/{title}---abc.mp4", "delete")
 
+    def move(self, title: str, *actions: str) -> None:
+        """Move a song by hand with the queue page's menu actions, in turn."""
+        song = f"/songs/{title}---abc.mp4"
+        menu = {"top": self.qm.move_to_top, "bottom": self.qm.move_to_bottom}
+        for action in actions:
+            if action in menu:
+                menu[action](song)
+            else:
+                self.qm.queue_edit(song, action)
+
+    def unpin(self, title: str) -> bool:
+        return self.qm.queue_edit(f"/songs/{title}---abc.mp4", "unpin")
+
     def play_next(self) -> str:
         """Finish the song on screen and start the next, returning its singer."""
         if self.on_screen:
@@ -192,6 +205,11 @@ class Stage:
     @property
     def titles(self) -> str:
         return " ".join(item["title"] for item in self.qm.queue)
+
+    @property
+    def pins(self) -> str:
+        """The titles in order, each pinned one marked with an asterisk."""
+        return " ".join(item["title"] + "*" * item["pinned"] for item in self.qm.queue)
 
 
 @pytest.fixture
@@ -384,6 +402,159 @@ class TestSmartQueue:
         preferences.set("enable_fair_queue", False)
         stage.qm.smart_queue_setting_changed()
         assert stage.titles == "A1 A2 A3 B1"
+
+
+class TestPinnedSongs:
+    """A song the host moves stays where the host put it."""
+
+    def test_a_queued_song_starts_out_unpinned(self, stage):
+        stage.add("A B")
+        stage.add("C", add_to_front=True)
+        assert [item["pinned"] for item in stage.qm.queue] == [False, False, False]
+
+    @pytest.mark.parametrize(
+        "action, expected",
+        [
+            ("up", "A1 C1* B1 D1"),
+            ("down", "A1 B1 D1 C1*"),
+            ("top", "C1* A1 B1 D1"),
+            ("bottom", "A1 B1 D1 C1*"),
+        ],
+    )
+    def test_moving_a_song_pins_it(self, stage, action, expected):
+        stage.add("A B C D")
+        stage.move("C1", action)
+        assert stage.pins == expected
+
+    def test_dragging_a_song_pins_it(self, stage):
+        stage.add("A B C D")
+        assert stage.qm.reorder(3, 1)
+        assert stage.pins == "A1 D1* B1 C1"
+
+    def test_a_move_that_changes_nothing_does_not_pin(self, stage):
+        stage.add("A B C")
+        stage.move("A1", "up", "top")
+        stage.move("C1", "down", "bottom")
+        stage.qm.reorder(1, 1)
+        assert stage.pins == "A1 B1 C1"
+
+    def test_with_the_setting_off_a_move_does_not_pin(self, stage, preferences):
+        stage.add("A B C")
+        preferences.set("enable_fair_queue", False)
+        stage.move("C1", "up")
+        assert stage.pins == "A1 C1 B1"
+
+    def test_a_move_leaves_the_other_songs_alone(self, stage):
+        """Even those the next rebalance is going to reorder."""
+        stage.add_unbalanced("A A A B")
+        stage.move("A3", "up")
+        assert stage.pins == "A1 A3* A2 B1"
+
+    def test_a_pinned_song_keeps_its_place_when_songs_are_added(self, stage):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        stage.add("C")
+        assert stage.pins == "A1 A2* B1 C1 B2"
+
+    def test_a_newcomer_goes_around_a_pinned_song(self, stage):
+        stage.add("A B C A B C")
+        stage.move("C1", "up", "down")
+        stage.add("D")
+        assert stage.pins == "A1 B1 C1* D1 A2 B2 C2"
+
+    def test_a_pinned_song_is_its_singers_turn(self, stage):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        stage.add("A")
+        assert stage.pins == "A1 A2* B1 B2 A3"
+
+    def test_a_pinned_song_advances_as_songs_ahead_of_it_play(self, stage):
+        stage.add("A B C A B C")
+        stage.move("C2", "up", "up")
+        stage.play_next()
+        stage.add("D")
+        assert stage.pins == "B1 A2 C2* D1 B2 C1"
+
+    def test_a_pinned_song_advances_as_songs_ahead_of_it_are_deleted(self, stage):
+        stage.add("A B C A B C")
+        stage.move("C2", "up", "up")
+        stage.delete("B1")
+        assert stage.pins == "A1 C1 C2* B2 A2"
+
+    def test_songs_added_later_can_land_behind_one_moved_to_the_bottom(self, stage):
+        stage.add("A B A B")
+        stage.move("A2", "bottom")
+        stage.add("C D")
+        assert stage.pins == "A1 B1 C1 A2* D1 B2"
+
+    def test_moving_a_song_past_a_pinned_one_shifts_it_by_one(self, stage):
+        """It is then pinned where it ended up."""
+        stage.add("A B C D")
+        stage.move("D1", "up")
+        stage.move("C1", "up")
+        stage.move("B1", "down", "down")
+        assert stage.pins == "A1 C1* D1* B1*"
+        stage.add("A E")
+        assert stage.pins == "A1 C1* D1* B1* E1 A2"
+
+    def test_a_pinned_random_song_plays_ahead_of_waiting_singers(self, stage):
+        stage.add("A B Randomizer")
+        stage.move("Randomizer1", "up")
+        stage.add("C")
+        assert stage.pins == "A1 Randomizer1* B1 C1"
+
+    def test_rebalancing_again_with_pins_changes_nothing(self, stage):
+        stage.sung = ["B", "C", "A"]
+        stage.on_screen = "C"
+        stage.add_unbalanced("Randomizer A A B D D C E B Pikaraoke F D A")
+        stage.move("D2", "up", "up")
+        stage.move("Pikaraoke1", "up")
+        stage.move("A2", "bottom")
+        stage.qm.rebalance()
+        balanced = stage.pins
+        assert balanced.count("*") == 3
+        stage.qm.rebalance()
+        assert stage.pins == balanced
+
+    def test_unpinning_a_song_rebalances_the_queue_and_announces_it(self, stage, events):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        seen = []
+        for event in ("queue_update", "now_playing_update", "notification"):
+            events.on(event, lambda *_, event=event: seen.append((event, stage.pins)))
+
+        assert stage.unpin("A2")
+
+        assert seen == [
+            ("queue_update", "A1 B1 A2 B2"),
+            ("now_playing_update", "A1 B1 A2 B2"),
+        ]
+
+    def test_unpinning_one_song_leaves_the_other_pins(self, stage):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        stage.move("B1", "bottom")
+        stage.unpin("A2")
+        assert stage.pins == "A1 B2 A2 B1*"
+
+    def test_a_song_that_is_not_queued_cannot_be_unpinned(self, stage):
+        stage.add("A")
+        assert not stage.unpin("B1")
+
+    def test_turning_the_setting_off_clears_the_pins_and_keeps_the_order(self, stage, preferences):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        preferences.set("enable_fair_queue", False)
+        stage.qm.smart_queue_setting_changed()
+        assert stage.pins == "A1 A2 B1 B2"
+
+    def test_turning_the_setting_back_on_does_not_bring_pins_back(self, stage, preferences):
+        stage.add("A B A B")
+        stage.move("A2", "up")
+        for value in (False, True):
+            preferences.set("enable_fair_queue", value)
+            stage.qm.smart_queue_setting_changed()
+        assert stage.pins == "A1 B1 A2 B2"
 
 
 class TestQueueManagerEdit:
@@ -800,6 +971,7 @@ class TestQueueManagerUpdateSongPath:
             "file": "/songs/new---abc.mp4",
             "title": "new",
             "semitones": 2,
+            "pinned": False,
         }
 
     def test_a_song_that_is_not_queued_changes_nothing(self, queue_manager):

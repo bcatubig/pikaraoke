@@ -71,12 +71,15 @@ class QueueManager:
                 return idx
         return -1
 
+    def _smart_queue_is_on(self) -> bool:
+        return self._preferences.get_or_default("enable_fair_queue")
+
     def rebalance(self) -> None:
         """Put the queue in smart order, if the setting is on.
 
         Emits nothing: the caller announces the change that called for it.
         """
-        if not self._preferences.get_or_default("enable_fair_queue"):
+        if not self._smart_queue_is_on():
             return
         # Read before the queue, and nothing after it may yield (not even to log):
         # the reordered copy would bring back a song playback took meanwhile.
@@ -86,8 +89,12 @@ class QueueManager:
     def smart_queue_setting_changed(self) -> None:
         """Bring the queue in line with the smart queue setting, and announce it.
 
-        Turning the setting off keeps the current order, so that nothing jumps.
+        Turning the setting off keeps the current order, so that nothing jumps,
+        and clears every pin, so that none lingers where it means nothing.
         """
+        if not self._smart_queue_is_on():
+            for item in self.queue:
+                item["pinned"] = False
         self.rebalance()
         self._events.emit("queue_update")
         self._events.emit("now_playing_update")
@@ -111,8 +118,11 @@ class QueueManager:
         to sing alternate with the regulars waiting, so that a group walking in
         cannot push the regulars back by its whole headcount.
         """
-        # The song up next stays put, so nobody is bumped while getting ready.
-        fixed = dict(enumerate(self.queue[:1]))
+        # The song up next stays put, so nobody is bumped while getting ready, and
+        # so does every song the host placed by hand.
+        fixed = {
+            index: item for index, item in enumerate(self.queue) if index == 0 or item["pinned"]
+        }
         waiting: dict[str, list[dict[str, Any]]] = {}
         filler: list[dict[str, Any]] = []
         for index, item in enumerate(self.queue):
@@ -187,6 +197,7 @@ class QueueManager:
             "file": song_path,
             "title": title,
             "semitones": semitones,
+            "pinned": False,
         }
         if add_to_front:
             # MSG: Message shown after the song is added to the top of the queue
@@ -297,7 +308,11 @@ class QueueManager:
         self._events.emit("skip_requested")
 
     def reorder(self, old_index: int, new_index: int) -> bool:
-        """Move a song from old_index to new_index. Returns False if indices are invalid."""
+        """Move a song from old_index to new_index. Returns False if indices are invalid.
+
+        Every move the host makes comes through here, so this is where the song is
+        pinned: otherwise the smart queue would undo the move at its next rebalance.
+        """
         if not (0 <= old_index < len(self.queue) and 0 <= new_index < len(self.queue)):
             logging.error(
                 f"Invalid reorder indices: old={old_index}, new={new_index}, queue_len={len(self.queue)}"
@@ -309,6 +324,8 @@ class QueueManager:
 
         item = self.queue.pop(old_index)
         self.queue.insert(new_index, item)
+        if self._smart_queue_is_on():
+            item["pinned"] = True
         logging.info(f"Reordered queue: moved index {old_index} to {new_index}")
         self._events.emit("queue_update")
         self._events.emit("now_playing_update")
@@ -371,7 +388,7 @@ class QueueManager:
         return True
 
     def queue_edit(self, song_path: str, action: str) -> bool:
-        """Move or remove a song in the queue. Action: 'up', 'down', or 'delete'."""
+        """Change one queued song. Action: 'up', 'down', 'unpin' or 'delete'."""
         index = self._find_song_index(song_path)
         if index == -1:
             logging.error("Song not found in queue: " + song_path)
@@ -388,6 +405,14 @@ class QueueManager:
                 logging.warning("Song is already last, can't bump down in queue: " + song_path)
                 return False
             return self.reorder(index, index + 1)
+
+        if action == "unpin":
+            self.queue[index]["pinned"] = False
+            self.rebalance()
+            logging.info("Unpinned song in queue: " + song_path)
+            self._events.emit("queue_update")
+            self._events.emit("now_playing_update")
+            return True
 
         if action == "delete":
             # Before logging, which can yield and leave the index pointing elsewhere.

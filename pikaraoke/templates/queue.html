@@ -385,7 +385,12 @@
 
     html += '<td>';
     html += '<div class="is-flex is-flex-wrap-wrap is-align-items-baseline">';
-    html += '<span class="singer-line">' + window.renderSingerAvatarForName(e.user) + '<span>' + escapeHtml(e.user) + '</span></span>';
+    html += '<span class="singer-line">' + window.renderSingerAvatarForName(e.user) + '<span>' + escapeHtml(e.user) + '</span>';
+    if (e.pinned) {
+      // {# MSG: Tooltip of the pin icon on a queued song that the host moved by hand, so the smart queue leaves it in place. #}
+      html += '<span class="icon is-small ml-2" title="{{ _("Pinned by the host") | forceescape }}"><i class="ph ph-push-pin"></i></span>';
+    }
+    html += '</span>';
     html += '<span class="is-hidden-mobile has-text-grey-light mx-2">&bull;</span>';
     html += '<span class="is-hidden-mobile">' + escapeHtml(e.title) + '</span>';
     html += '<span class="is-size-7 is-hidden-tablet" style="width: 100%;">' + escapeHtml(e.title) + '</span>';
@@ -489,6 +494,8 @@
 
       // Reset all options to visible first
       $('#opt-up, #opt-top, #opt-down, #opt-bottom').show();
+
+      $('#opt-unpin').toggle(window.queuePageState.queue[index].pinned);
 
       // "Play now" only for the head song, and only while it waits (autoplay off).
       var np = window.queuePageState.nowPlaying;
@@ -660,6 +667,11 @@
         <a id="opt-bottom" class="panel-block py-3" href="#" onclick="executeQueueAction('bottom'); return false;">
             <span class="icon has-text-info mr-2"><i class="ph ph-caret-double-down"></i></span>
             {% trans %}Move to Bottom{% endtrans %}
+        </a>
+        <a id="opt-unpin" class="panel-block py-3" href="#" onclick="executeQueueAction('unpin'); return false;">
+            <span class="icon mr-2"><i class="ph ph-push-pin-slash"></i></span>
+            {# MSG: Option for a queued song that the host moved by hand. It lets the smart queue move the song again. #}
+            {% trans %}Unpin{% endtrans %}
         </a>
         <a id="opt-rename" class="panel-block py-3 edit-button" href="#">
             <span class="icon mr-2"><i class="ph ph-pencil-simple"></i></span>

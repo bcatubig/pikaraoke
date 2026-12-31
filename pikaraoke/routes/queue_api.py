@@ -59,7 +59,13 @@ class EnqueueForm(Schema):
 
 
 class QueueEditQuery(Schema):
-    action = fields.String(required=True, metadata={"description": "Queue edit action to perform"})
+    action = fields.String(
+        required=True,
+        metadata={
+            "description": "Queue edit action to perform: 'top', 'up', 'down', 'bottom', "
+            "'unpin', 'delete' or 'clear'"
+        },
+    )
     song = fields.String(
         metadata={"description": "Path to the song file (required unless action is 'clear')"}
     )
@@ -75,7 +81,10 @@ class QueuePitchQuery(Schema):
 @queue_api_bp.route("/api/get_queue")
 @public
 def get_queue():
-    """Get the current song queue."""
+    """Get the current song queue.
+
+    A song the host moved by hand is `pinned`: the smart queue works around it.
+    """
     k = get_karaoke_instance()
     return jsonify(k.queue_manager.queue)
 
