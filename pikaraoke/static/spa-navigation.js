@@ -286,8 +286,10 @@
             $modal.find('.modal-background').off('.confirm');
             $(document).off('keydown.confirm');
         }
-        function accept() { teardown(); d.resolve(); }
-        function dismiss() { teardown(); d.reject(); }
+        // On settling rather than on click, so a caller can reject to close it.
+        d.always(teardown);
+        function accept() { d.resolve(); }
+        function dismiss() { d.reject(); }
 
         $ok.on('click.confirm', accept);
         $cancel.on('click.confirm', dismiss);
@@ -303,29 +305,41 @@
         return d;
     };
 
+    // Confirm an action on the song playing now. The dialog closes if that song
+    // gives way to another, and the request names it so the server can ignore a
+    // confirm that crosses with the change.
+    function confirmForPlayback(playbackId, path, opts) {
+        const dialog = window.confirmAction(opts);
+        function closeIfSongChanged(np) {
+            if (np.playback_id !== playbackId) dialog.reject();
+        }
+        window.socket.on('now_playing', closeIfSongChanged);
+        dialog.always(function () {
+            window.socket.off('now_playing', closeIfSongChanged);
+        }).done(function () {
+            $.post(window.pikaraokeConfig.basePath + path, { playback_id: playbackId });
+        });
+    }
+
     // Skipping stops a song mid-play, so it confirms first.
-    window.confirmSkip = function () {
+    window.confirmSkip = function (playbackId) {
         const t = window.translations;
-        window.confirmAction({
+        confirmForPlayback(playbackId, '/api/skip', {
             title: t.skipTitle,
             message: t.confirmSkipTrack,
             confirmLabel: t.skipAction,
             confirmIcon: 'ph-skip-forward'
-        }).done(function () {
-            $.post(window.pikaraokeConfig.basePath + '/api/skip');
         });
     };
 
     // Restarting loses the singer's place, so it confirms first.
-    window.confirmRestart = function () {
+    window.confirmRestart = function (playbackId) {
         const t = window.translations;
-        window.confirmAction({
+        confirmForPlayback(playbackId, '/api/restart', {
             title: t.restartTitle,
             message: t.confirmRestartTrack,
             confirmLabel: t.restartAction,
             confirmIcon: 'ph-arrow-counter-clockwise'
-        }).done(function () {
-            $.post(window.pikaraokeConfig.basePath + '/api/restart');
         });
     };
 

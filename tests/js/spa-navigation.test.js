@@ -37,7 +37,7 @@ const CONFIRM_MODAL = `
 const ACTIONS = [
   {
     helper: "confirmSkip",
-    request: "POST /karaoke/api/skip",
+    request: "POST /karaoke/api/skip playback_id=song-a",
     title: "Skip track",
     message: "Skip this track? If you didn't add this song, ask permission first.",
     label: "Skip",
@@ -45,7 +45,7 @@ const ACTIONS = [
   },
   {
     helper: "confirmRestart",
-    request: "POST /karaoke/api/restart",
+    request: "POST /karaoke/api/restart playback_id=song-a",
     title: "Restart track",
     message: "Are you sure you want to restart this track?",
     label: "Restart",
@@ -64,6 +64,11 @@ const WAYS_TO_CANCEL = [
 ];
 
 let requests = [];
+let nowPlayingListeners = [];
+
+// The server announcing which playback is loaded; null once a song has ended.
+const announce = (playbackId) =>
+  [...nowPlayingListeners].forEach((listener) => listener({ playback_id: playbackId }));
 
 const modal = () => document.getElementById("confirm-modal");
 const isOpen = () => modal().classList.contains("is-active");
@@ -73,9 +78,15 @@ const text = (id) => document.getElementById(id).textContent;
 beforeAll(() => {
   window.jQuery = $;
   window.$ = $;
-  $.ajax = ({ type, url }) => {
-    requests.push(`${type.toUpperCase()} ${url}`);
+  $.ajax = ({ type, url, data }) => {
+    requests.push(`${type.toUpperCase()} ${url} ${$.param(data)}`);
     return $.Deferred().resolve();
+  };
+  window.socket = {
+    on: (_event, listener) => nowPlayingListeners.push(listener),
+    off: (_event, listener) => {
+      nowPlayingListeners = nowPlayingListeners.filter((other) => other !== listener);
+    },
   };
   window.pikaraokeConfig = { basePath: "/karaoke" };
   // base.html's strings, in English.
@@ -97,11 +108,12 @@ beforeEach(() => {
   $(document).off("keydown.confirm");
   document.body.innerHTML = CONFIRM_MODAL;
   requests = [];
+  nowPlayingListeners = [];
 });
 
 describe.each(ACTIONS)("$helper", ({ helper, request, title, message, label, icon }) => {
   it("opens the dialog without sending anything", () => {
-    window[helper]();
+    window[helper]("song-a");
 
     expect(isOpen()).toBe(true);
     expect(text("confirm-title")).toBe(title);
@@ -112,7 +124,7 @@ describe.each(ACTIONS)("$helper", ({ helper, request, title, message, label, ico
   });
 
   it("sends one request and closes the dialog when confirmed", () => {
-    window[helper]();
+    window[helper]("song-a");
     click("#confirm-ok");
 
     expect(requests).toEqual([request]);
@@ -120,7 +132,7 @@ describe.each(ACTIONS)("$helper", ({ helper, request, title, message, label, ico
   });
 
   it.each(WAYS_TO_CANCEL)("closes the dialog and sends nothing on %s", (_name, cancel) => {
-    window[helper]();
+    window[helper]("song-a");
     cancel();
 
     expect(isOpen()).toBe(false);
@@ -128,11 +140,39 @@ describe.each(ACTIONS)("$helper", ({ helper, request, title, message, label, ico
   });
 
   it.each(WAYS_TO_CANCEL)("sends one request when confirmed after %s", (_name, cancel) => {
-    window[helper]();
+    window[helper]("song-a");
     cancel();
-    window[helper]();
+    window[helper]("song-a");
     click("#confirm-ok");
 
     expect(requests).toEqual([request]);
+  });
+
+  it.each([
+    ["the next song loads", "song-b"],
+    ["the song ends", null],
+  ])("closes the dialog and sends nothing when %s", (_name, playbackId) => {
+    window[helper]("song-a");
+    announce(playbackId);
+
+    expect(isOpen()).toBe(false);
+    click("#confirm-ok");
+    expect(requests).toEqual([]);
+  });
+
+  it("stays open through updates about the same song", () => {
+    window[helper]("song-a");
+    announce("song-a");
+
+    expect(isOpen()).toBe(true);
+    click("#confirm-ok");
+    expect(requests).toEqual([request]);
+  });
+
+  it("stops listening for song changes once answered", () => {
+    window[helper]("song-a");
+    click("#confirm-ok");
+
+    expect(nowPlayingListeners).toEqual([]);
   });
 });

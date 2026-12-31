@@ -44,6 +44,11 @@
       var queueChanged = !isEqual(newQueue, window.queuePageState.previousQueue);
       var npChanged = !isEqual(newNowPlaying, window.queuePageState.previousNowPlaying);
 
+      // The options modal is about one song, so it closes when that song changes.
+      if (newNowPlaying?.playback_id !== window.queuePageState.nowPlaying?.playback_id) {
+        window.closeNowPlayingOptions();
+      }
+
       if (queueChanged || npChanged) {
         window.queuePageState.queue = newQueue;
         window.queuePageState.nowPlaying = newNowPlaying;
@@ -692,7 +697,7 @@
       <button class="delete" aria-label="close" onclick="closeNowPlayingOptions()"></button>
     </header>
     <section class="modal-card-body">
-        <a class="panel-block py-3" href="#" onclick="closeNowPlayingOptions(); confirmRestart(); return false;">
+        <a class="panel-block py-3" href="#" onclick="closeNowPlayingOptions(); confirmRestart(queuePageState.nowPlaying.playback_id); return false;">
             <span class="icon mr-2"><i class="ph ph-skip-back"></i></span>
             {% trans %}Restart{% endtrans %}
         </a>
@@ -700,7 +705,7 @@
             <span class="icon mr-2"><i class="ph ph-pause"></i></span>
             {% trans %}Pause{% endtrans %}
         </a>
-        <a class="panel-block py-3 has-text-danger" href="#" onclick="closeNowPlayingOptions(); confirmSkip(); return false;">
+        <a class="panel-block py-3 has-text-danger" href="#" onclick="closeNowPlayingOptions(); confirmSkip(queuePageState.nowPlaying.playback_id); return false;">
             <span class="icon mr-2"><i class="ph ph-skip-forward"></i></span>
             {% trans %}Skip{% endtrans %}
         </a>
