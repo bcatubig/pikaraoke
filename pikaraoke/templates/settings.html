@@ -851,7 +851,7 @@
 					{# MSG: Header of the settings section for the rules of the song queue. #}
 					<h3 class="m-0">{% trans %}Queue{% endtrans %}</h3>
 					{# MSG: One-line summary under the Queue heading, naming the controls inside it. #}
-					<span class="section-summary is-size-7 has-text-grey-light">{% trans %}Autoplay, songs per singer and fair queue{% endtrans %}</span>
+					<span class="section-summary is-size-7 has-text-grey-light">{% trans %}Autoplay, songs per singer and smart queue{% endtrans %}</span>
 				</div>
 			</header>
 			<div class="collapsible-content panel is-shadowless mb-0">
@@ -871,8 +871,9 @@
 				</div>
 				<label class="panel-block px-5 py-3 is-justify-content-space-between">
 					<span>
-						{# MSG: Checkbox label which enable/disables fair queue (round-robin) mode #} {% trans %}Enable fair queue{% endtrans %}
-						<span class="is-block is-size-7 has-text-grey-light">{% trans %}Round-robin: singers take turns.{% endtrans %}</span>
+						{# MSG: Checkbox label for the mode that reorders the queue so singers take turns #} {% trans %}Smart queue{% endtrans %}
+						{# MSG: Description under the Smart queue checkbox #}
+						<span class="is-block is-size-7 has-text-grey-light">{% trans %}Reorders the queue so singers take turns. Whoever has waited longest goes first.{% endtrans %}</span>
 					</span>
 					<input id="pref-fair-queue" type="checkbox" class="user-preference-checkbox switch ml-4 mr-0" data-pref="enable_fair_queue" {% if enable_fair_queue == True %}checked{% endif %}>
 				</label>

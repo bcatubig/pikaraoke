@@ -132,8 +132,8 @@ class TestKaraokeQueueStateManagement:
 class TestKaraokeQueueIntegration:
     """Integration tests for complex queue operations."""
 
-    def test_fair_queue_interleaves_users(self, mock_karaoke):
-        """Fair queue should interleave songs from different users."""
+    def test_smart_queue_interleaves_users(self, mock_karaoke):
+        """Smart queue should interleave songs from different users."""
         mock_karaoke.preferences.set("enable_fair_queue", True)
 
         mock_karaoke.queue_manager.enqueue("/songs/a1---aaa.mp4", "UserA")

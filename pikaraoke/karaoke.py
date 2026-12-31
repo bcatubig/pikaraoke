@@ -198,7 +198,7 @@ class Karaoke:
             disable_bg_video: Disable background video.
             disable_score: Disable score screen.
             limit_user_songs_by: Max songs per user in queue (0 = unlimited).
-            enable_fair_queue: Order the queue round-robin so singers take turns.
+            enable_fair_queue: Smart queue: reorder the queue so singers take turns.
             avsync: Audio/video sync adjustment in seconds.
             config_file_path: Path to config.ini file.
             cdg_pixel_scaling: Upscale CDG server-side for players that cannot
@@ -352,7 +352,7 @@ class Karaoke:
             filename_from_path=self.song_manager.display_name_from_path,
             get_available_songs=lambda: self.song_manager.songs,
             # Bound late: play history is built below.
-            get_turns_taken=lambda: self.play_history.get_turns_taken(),
+            get_singing_order=lambda: self.play_history.get_singing_order(),
         )
 
         # Singers own the one row per performer that plays and favourites hang
