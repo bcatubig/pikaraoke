@@ -98,6 +98,10 @@ class QueueManager:
             for item in self.queue:
                 item["pinned"] = False
         self.rebalance()
+        self._announce_change()
+
+    def _announce_change(self) -> None:
+        """Tell the queue pages, and the now-playing surfaces that show who is next."""
         self._events.emit("queue_update")
         self._events.emit("now_playing_update")
 
@@ -121,19 +125,7 @@ class QueueManager:
         to sing alternate with the regulars waiting, so that a group walking in
         cannot push the regulars back by its whole headcount.
         """
-        # The song up next stays put, so nobody is bumped while getting ready, and
-        # so does every song the host placed by hand.
-        fixed = {
-            index: item for index, item in enumerate(self.queue) if index == 0 or item["pinned"]
-        }
-        waiting: dict[str, list[dict[str, Any]]] = {}
-        filler: list[dict[str, Any]] = []
-        for index, item in enumerate(self.queue):
-            if index not in fixed:
-                singer = item["user"].lower()
-                songs = filler if singer in PLACEHOLDER_SINGERS else waiting.setdefault(singer, [])
-                songs.append(item)
-
+        fixed, waiting, filler = self._group_songs()
         # Songs given a slot so far. Placeholders are left out: they hold no turn.
         placed = {
             singer: 0
@@ -141,15 +133,16 @@ class QueueManager:
             if singer not in PLACEHOLDER_SINGERS
         }
         newcomers = placed.keys() - singing_order
-        # When each singer last sang, lower being longer ago. Newcomers have not,
-        # so they start out in the order their songs were queued.
-        last_sang = {singer: turn for turn, singer in enumerate(waiting) if singer in newcomers}
-        last_sang |= {singer: turn for turn, singer in enumerate(singing_order)}
+        # Lower means a longer wait. Newcomers rank by queue order, regulars by history
+        # and anyone given a slot by that slot. The scales never mix: ranks only break
+        # ties in the rest of `priority`, and singers tied there share a scale.
+        waiting_since = {singer: rank for rank, singer in enumerate(waiting) if singer in newcomers}
+        waiting_since |= {singer: rank for rank, singer in enumerate(singing_order)}
         after_newcomer = False
 
-        def turn(singer: str) -> tuple[int, bool, int]:
+        def priority(singer: str) -> tuple[int, bool, int]:
             out_of_step = placed[singer] == 0 and (singer in newcomers) == after_newcomer
-            return placed[singer], out_of_step, last_sang[singer]
+            return placed[singer], out_of_step, waiting_since[singer]
 
         ordered: list[dict[str, Any]] = []
         for slot in range(len(self.queue)):
@@ -157,7 +150,7 @@ class QueueManager:
             if slot in fixed:
                 item = fixed[slot]
             elif candidates:
-                item = waiting[min(candidates, key=turn)].pop(0)
+                item = waiting[min(candidates, key=priority)].pop(0)
             else:
                 item = filler.pop(0)
             ordered.append(item)
@@ -166,8 +159,27 @@ class QueueManager:
             after_newcomer = singer in newcomers and placed[singer] == 0
             if singer in placed:
                 placed[singer] += 1
-                last_sang[singer] = slot
+                waiting_since[singer] = slot
         return ordered
+
+    def _group_songs(
+        self,
+    ) -> tuple[dict[int, dict[str, Any]], dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+        """Split the queue into songs fixed by slot, waiting by singer, and filler."""
+        fixed: dict[int, dict[str, Any]] = {}
+        waiting: dict[str, list[dict[str, Any]]] = {}
+        filler: list[dict[str, Any]] = []
+        for index, item in enumerate(self.queue):
+            singer = item["user"].lower()
+            # The song up next stays put, so nobody is bumped while getting ready,
+            # and so does every song the host placed by hand.
+            if index == 0 or item["pinned"]:
+                fixed[index] = item
+            elif singer in PLACEHOLDER_SINGERS:
+                filler.append(item)
+            else:
+                waiting.setdefault(singer, []).append(item)
+        return fixed, waiting, filler
 
     def enqueue(
         self,
@@ -220,8 +232,7 @@ class QueueManager:
                 )
             self.queue.append(queue_item)
             self.rebalance()
-        self._events.emit("queue_update")
-        self._events.emit("now_playing_update")
+        self._announce_change()
         # Last, so the duration probe a subscriber runs does not sit in front of
         # the UI updates. The song waits minutes before it plays.
         self._events.emit("song_queued", song_path)
@@ -306,8 +317,7 @@ class QueueManager:
         # MSG: Message shown after the queue is cleared
         self._events.emit("notification", _("Clear queue"), "danger")
         self.queue = []
-        self._events.emit("queue_update")
-        self._events.emit("now_playing_update")
+        self._announce_change()
         self._events.emit("skip_requested")
 
     def reorder(self, old_index: int, new_index: int) -> bool:
@@ -330,8 +340,7 @@ class QueueManager:
         if self._smart_queue_is_on():
             item["pinned"] = True
         logging.info(f"Reordered queue: moved index {old_index} to {new_index}")
-        self._events.emit("queue_update")
-        self._events.emit("now_playing_update")
+        self._announce_change()
         return True
 
     def move_to_index(self, song_path: str, new_index: int) -> bool:
@@ -421,8 +430,7 @@ class QueueManager:
             self.queue[index]["pinned"] = False
             self.rebalance()
             logging.info("Unpinned song in queue: " + song_path)
-            self._events.emit("queue_update")
-            self._events.emit("now_playing_update")
+            self._announce_change()
             return True
 
         if action == "delete":
@@ -430,8 +438,7 @@ class QueueManager:
             del self.queue[index]
             logging.info("Deleted song from queue: " + song_path)
             self.rebalance()
-            self._events.emit("queue_update")
-            self._events.emit("now_playing_update")
+            self._announce_change()
             return True
 
         logging.error("Unrecognized action: " + action)
